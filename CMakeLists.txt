@@ -197,9 +197,10 @@ elseif(APPLE)
 endif()
 
 # Bundling is only meaningful for APPLE; on other platforms install the plain executable.
-install(TARGETS NewLeaf RUNTIME DESTINATION .)
 if(APPLE)
   install(TARGETS NewLeaf BUNDLE DESTINATION .)
+else()
+  install(TARGETS NewLeaf RUNTIME DESTINATION .)
 endif()
 
 # ---------------------------------------------------------------------------
