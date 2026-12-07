@@ -20,14 +20,14 @@ mkdir -p "$BUILD_DIR"
 if command -v zig >/dev/null 2>&1; then
   echo "==> Cross-compiling with Zig"
   cmake -B "$BUILD_DIR" \
-    -DCMAKE_TOOLCHAIN_FILE=../tools/toolchains/zig-windows.cmake \
+    -DCMAKE_TOOLCHAIN_FILE=tools/toolchains/zig-windows.cmake \
     -DCMAKE_BUILD_TYPE=Release \
-    -DNL_BUILD_HARNESS=OFF
+    -DNL_BUILD_HARNESS=OFF -DNL_BUILD_TESTS=OFF
   cmake --build "$BUILD_DIR" --parallel
   echo "Built $BUILD_DIR/NewLeaf.exe"
 else
   echo "==> Building natively"
-  cmake -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF
+  cmake -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF -DNL_BUILD_TESTS=OFF
   cmake --build "$BUILD_DIR" --config Release --parallel
   find "$BUILD_DIR" -name "NewLeaf.exe" -print
 fi

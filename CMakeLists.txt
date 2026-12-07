@@ -231,19 +231,29 @@ endif()
 
 # App icon generator (run manually or in CI): renders assets/icon-1024.png with
 # the in-app vector logo so the branding is always consistent.
-add_executable(nl_make_icon tools/make_icon.cpp src/gfx/Canvas.cpp src/gfx/Font.cpp
-  src/ui/Icons.cpp src/ui/Theme.cpp src/ui/Widgets.cpp)
-target_include_directories(nl_make_icon PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
-target_compile_definitions(nl_make_icon PRIVATE NL_VERSION="${PROJECT_VERSION}")
+if(NL_BUILD_HARNESS)
+  add_executable(nl_make_icon tools/make_icon.cpp src/gfx/Canvas.cpp src/gfx/Font.cpp
+    src/ui/Icons.cpp src/ui/Theme.cpp src/ui/Widgets.cpp)
+  target_include_directories(nl_make_icon PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
+  target_compile_definitions(nl_make_icon PRIVATE NL_VERSION="${PROJECT_VERSION}")
+endif()
 
 # Headless interaction test: drives the real UI with simulated clicks.
-add_executable(nl_ui_test tools/ui_test.cpp
-  src/gfx/Canvas.cpp src/gfx/Font.cpp src/ui/Theme.cpp src/ui/Icons.cpp
-  src/ui/Widgets.cpp src/ui/Chrome.cpp src/ui/Views.cpp src/ui/App.cpp
-  src/app/Model.cpp src/app/DemoCatalog.cpp src/app/UpdateEngine.cpp
-  src/platform/Platform.cpp src/platform/Net.cpp src/core/Log.cpp)
-target_include_directories(nl_ui_test PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
-target_compile_definitions(nl_ui_test PRIVATE NL_VERSION="${PROJECT_VERSION}")
-target_link_libraries(nl_ui_test PRIVATE SDL2::SDL2-static)
-enable_testing()
-add_test(NAME ui_interaction COMMAND nl_ui_test)
+option(NL_BUILD_TESTS "Build the headless UI interaction test" ON)
+if(NL_BUILD_TESTS)
+  add_executable(nl_ui_test tools/ui_test.cpp
+    src/gfx/Canvas.cpp src/gfx/Font.cpp src/ui/Theme.cpp src/ui/Icons.cpp
+    src/ui/Widgets.cpp src/ui/Chrome.cpp src/ui/Views.cpp src/ui/App.cpp
+    src/app/Model.cpp src/app/DemoCatalog.cpp src/app/UpdateEngine.cpp
+    src/platform/Platform.cpp src/platform/Net.cpp src/core/Log.cpp)
+  target_include_directories(nl_ui_test PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
+  target_compile_definitions(nl_ui_test PRIVATE NL_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(nl_ui_test PRIVATE SDL2::SDL2-static)
+  # The test only exercises the local update UI; link WinHTTP on Windows like
+  # the app does (Platform.cpp calls it when self-updating).
+  if(WIN32)
+    target_link_libraries(nl_ui_test PRIVATE winhttp ws2_32)
+  endif()
+  enable_testing()
+  add_test(NAME ui_interaction COMMAND nl_ui_test)
+endif()

@@ -20,8 +20,6 @@ namespace {
 constexpr int kSidebarWidth = 232;
 constexpr int kTopBarHeight = 64;
 
-bool rect_hit(const Rect& r, float x, float y) { return r.w > 0 && r.h > 0 && r.contains(x, y); }
-
 } // namespace
 
 App::App() = default;

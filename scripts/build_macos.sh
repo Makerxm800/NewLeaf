@@ -32,7 +32,7 @@ cmake -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
   $ARCH_FLAGS \
-  -DNL_BUILD_HARNESS=OFF
+  -DNL_BUILD_HARNESS=OFF -DNL_BUILD_TESTS=OFF
 
 cmake --build "$BUILD_DIR" --config Release --parallel
 
