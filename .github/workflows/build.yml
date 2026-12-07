@@ -12,25 +12,25 @@ jobs:
     name: Windows (x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
-        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DNL_BUILD_HARNESS=OFF
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel 4
       - name: Package
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build\Release\NewLeaf.exe dist\NewLeaf.exe
-      - uses: actions/upload-artifact@v4
+          Copy-Item build\NewLeaf.exe dist\NewLeaf.exe
+      - uses: actions/upload-artifact@v7
         with:
           name: NewLeaf-Windows-x64
           path: dist/NewLeaf.exe
 
   macos:
     name: macOS (universal)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: >-
           cmake -B build
@@ -39,14 +39,14 @@ jobs:
           -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           -DNL_BUILD_HARNESS=OFF
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel 4
       - name: Package
         run: |
           mkdir -p dist
           cp -R build/NewLeaf.app dist/NewLeaf.app
           /usr/libexec/PlistBuddy -c "Set :CFBundleName NewLeaf" dist/NewLeaf.app/Contents/Info.plist || true
           ditto -c -k --keepParent dist/NewLeaf.app dist/NewLeaf-macOS.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: NewLeaf-macOS-universal
           path: dist/NewLeaf-macOS.zip
@@ -55,7 +55,7 @@ jobs:
     name: UI screenshots
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -64,12 +64,12 @@ jobs:
       - name: Build harness
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target newleaf_harness -j
+          cmake --build build --target newleaf_harness --parallel 4
       - name: Render
         run: |
           ./build/newleaf_harness docs/screens 0 2.0 1180 760
           ./build/newleaf_harness docs/screens 1 2.0 1180 760
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ui-screenshots
           path: docs/screens/*.png
@@ -82,11 +82,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       - name: Publish
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             artifacts/NewLeaf-Windows-x64/NewLeaf.exe

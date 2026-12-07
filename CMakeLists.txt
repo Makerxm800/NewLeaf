@@ -196,10 +196,11 @@ elseif(APPLE)
   target_sources(NewLeaf PRIVATE "${CMAKE_SOURCE_DIR}/assets/macos/newleaf.icns")
 endif()
 
-install(TARGETS NewLeaf
-  RUNTIME DESTINATION .
-  BUNDLE DESTINATION .
-)
+# Bundling is only meaningful for APPLE; on other platforms install the plain executable.
+install(TARGETS NewLeaf RUNTIME DESTINATION .)
+if(APPLE)
+  install(TARGETS NewLeaf BUNDLE DESTINATION .)
+endif()
 
 # ---------------------------------------------------------------------------
 # Offline UI harness: renders every screen to PNG without a display server.
