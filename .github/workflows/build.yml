@@ -1,0 +1,54 @@
+name: Build NewLeaf (Beta)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            qt_arch: win64_msvc2022_64
+            artifact: newleaf-windows-x64
+          - os: macos-latest
+            qt_arch: clang_64
+            artifact: newleaf-macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: ${{ runner.os == 'Windows' && 'windows' || 'mac' }}
+          target: desktop
+          arch: ${{ matrix.qt_arch }}
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        shell: bash
+        run: cmake --build build --config Release --parallel
+      - name: Bundle Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Join-Path $PWD 'build/Release/NewLeaf (Beta).exe'
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime "$app"
+          Compress-Archive -Path 'build/Release/*' -DestinationPath 'NewLeaf-Windows-x64.zip' -Force
+      - name: Bundle macOS app
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent "build/NewLeaf (Beta).app" NewLeaf-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.os == 'Windows' && 'NewLeaf-Windows-x64.zip' || 'NewLeaf-macOS.zip' }}
+          if-no-files-found: error
+

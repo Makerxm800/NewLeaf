@@ -1,62 +1,54 @@
-# 🍃 NewLeaf
+# 🍃 NewLeaf (Beta)
 
-A clean, modern software updater for Windows. NewLeaf scans your installed
-apps, shows which ones are out of date, and updates them in one click.
+NewLeaf is a small C++ desktop app for checking and installing app updates on
+Windows and macOS. It uses the platform's package manager, so updates come
+from the sources configured on your computer.
 
-## Features
+## What works in this beta
 
-- 🔍 Scans installed software and detects outdated versions
-- ⚡ One-click "Update" or "Update All"
-- 🕒 Scheduled background checks
-- 🚫 Ignore list for apps you don't want updated
-- 🔔 Notifications when new updates are available
-- 📜 Update history and changelog view
-- 🌗 Light and dark themes
+- Scan for updates with WinGet on Windows or Homebrew on macOS.
+- Update one selected package or all packages found by the scan.
+- Check GitHub Releases for a newer NewLeaf version at launch or on demand.
+- Display the latest release and open its download page when an update exists.
+- Build a Windows x64 app bundle and a macOS app bundle with GitHub Actions.
 
-## Installation
+NewLeaf does not update every installed application. An app must be managed by
+WinGet or Homebrew to appear. The package manager may ask for administrator
+permission. Review the package manager's output and prompts before approving an
+installation.
 
-1. Download the latest installer from the Releases page.
-2. Run `NewLeaf-Setup.exe` and follow the prompts.
-3. Launch NewLeaf from the Start menu.
+## Download
 
-**Requirements:** Windows 10 or 11 (64-bit), internet connection.
+Open the repository's **Actions** tab and download the artifact from a
+successful build. Windows builds are zipped with their Qt runtime files;
+macOS builds are distributed as a zipped `.app` bundle. These are beta builds
+and are not code-signed or notarized yet.
 
-## Usage
+Published version updates are checked against the GitHub Releases page. If a
+newer release exists, NewLeaf opens that page so you can choose and download
+the correct build. A release must include Windows and macOS builds for the
+app update check to have a download available.
 
-1. Open NewLeaf. It scans your apps automatically.
-2. Review the list of available updates.
-3. Click **Update** on a single app, or **Update All**.
-4. Check the **History** tab to see what changed.
+## Requirements
 
-## Settings
+- Windows 10 or 11 (64-bit), with WinGet / App Installer available.
+- macOS 12 or later, with Homebrew installed for package scanning.
+- Internet connection for package sources and NewLeaf release checks.
 
-| Option | Description |
-|---|---|
-| Auto-check | How often NewLeaf looks for updates |
-| Ignore list | Apps that will never be updated |
-| Notifications | Turn update alerts on or off |
-| Theme | Light, dark, or system |
+## Build from source
 
-## FAQ
+Install CMake 3.21+, a C++20 compiler, and Qt 6.4+ with the Widgets and Network
+modules, then run:
 
-**Does it update every app?**
-It updates apps it can identify and find newer versions for. Anything it
-can't match is shown as "Unknown" and left untouched.
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.x/<platform>
+cmake --build build --config Release
+```
 
-**Is it safe?**
-NewLeaf only downloads updates from official sources and never changes
-apps on your ignore list.
-
-## Building from source
-
-    git clone https://github.com/<your-username>/NewLeaf.git
-    cd NewLeaf
-    # install dependencies and run (add your stack's commands here)
-
-## Contributing
-
-Bug reports and ideas are welcome. Open an issue or submit a pull request.
+The included GitHub Actions workflow builds Windows x64 and macOS artifacts.
+NewLeaf is built with C++20 and Qt 6.
 
 ## License
 
-MIT License. See `LICENSE` for details.
+MIT. See [LICENSE](LICENSE).
+
