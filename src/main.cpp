@@ -20,7 +20,7 @@
 #include <QWidget>
 
 static constexpr auto currentVersion = NEWLEAF_VERSION;
-static constexpr auto releaseApi = "https://api.github.com/repos/Makerxm800/NewLeaf/releases/latest";
+static constexpr auto releaseApi = "https://api.github.com/repos/Makerxm800/NewLeaf/releases?per_page=1";
 static constexpr auto releasesPage = "https://github.com/Makerxm800/NewLeaf/releases/latest";
 
 class NewLeafWindow final : public QWidget {
@@ -139,7 +139,8 @@ private slots:
             if (reply->error() != QNetworkReply::NoError) {
                 status->setText("App update check failed: " + reply->errorString()); reply->deleteLater(); return;
             }
-            const auto release = QJsonDocument::fromJson(reply->readAll()).object();
+            const auto releases = QJsonDocument::fromJson(reply->readAll()).array();
+            const auto release = releases.isEmpty() ? QJsonObject{} : releases.first().toObject();
             const auto latest = release.value("tag_name").toString();
             if (latest.isEmpty()) status->setText("No NewLeaf release is published yet.");
             else if (versionNumber(latest) > versionNumber(currentVersion)) {

@@ -2,7 +2,7 @@ name: Build NewLeaf (Beta)
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
   workflow_dispatch:
 
@@ -47,10 +47,38 @@ jobs:
           Compress-Archive -Path 'build/Release/*' -DestinationPath 'NewLeaf-Windows-x64.zip' -Force
       - name: Bundle macOS app
         if: runner.os == 'macOS'
-        run: ditto -c -k --sequesterRsrc --keepParent "build/NewLeaf (Beta).app" NewLeaf-macOS.zip
+        run: |
+          "$QT_ROOT_DIR/bin/macdeployqt" "build/NewLeaf (Beta).app" -always-overwrite
+          ditto -c -k --sequesterRsrc --keepParent "build/NewLeaf (Beta).app" NewLeaf-macOS.zip
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.os == 'Windows' && 'NewLeaf-Windows-x64.zip' || 'NewLeaf-macOS.zip' }}
           if-no-files-found: error
+
+  publish-beta:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish NewLeaf (Beta) v0.1.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          target_commitish: ${{ github.sha }}
+          name: NewLeaf (Beta) v0.1.0
+          body: |
+            First NewLeaf (Beta) release for Windows x64 and macOS.
+
+            Download the Windows ZIP, extract it, then launch `NewLeaf (Beta).exe`.
+            On macOS, download the ZIP, extract `NewLeaf (Beta).app`, and move it to Applications.
+          prerelease: true
+          files: |
+            artifacts/newleaf-windows-x64/NewLeaf-Windows-x64.zip
+            artifacts/newleaf-macos/NewLeaf-macOS.zip
 
