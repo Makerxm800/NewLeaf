@@ -1,0 +1,29 @@
+# Build output
+build/
+build-*/
+dist/
+release/
+out/
+cmake-build-*/
+
+# Editor / OS cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.user
+
+# Generated artifacts
+*.o
+*.obj
+*.exe
+*.app/
+*.dSYM/
+*.pdb
+*.ilk
+*.log
+
+# Python tooling used for local font instancing
+__pycache__/
+*.pyc

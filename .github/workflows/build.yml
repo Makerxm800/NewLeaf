@@ -1,84 +1,94 @@
-name: Build NewLeaf (Beta)
+name: Build
 
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            qt_arch: win64_msvc2022_64
-            artifact: newleaf-windows-x64
-          - os: macos-latest
-            qt_arch: clang_64
-            artifact: newleaf-macos
-    runs-on: ${{ matrix.os }}
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: jurplel/install-qt-action@v4
-        with:
-          # Qt 6.9 removed its obsolete AGL framework dependency, which is
-          # unavailable on current macOS runners.
-          version: 6.9.3
-          host: ${{ runner.os == 'Windows' && 'windows' || 'mac' }}
-          target: desktop
-          arch: ${{ matrix.qt_arch }}
+      - uses: actions/checkout@v7
       - name: Configure
-        shell: bash
-        run: cmake -S . -B build -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" -DCMAKE_BUILD_TYPE=Release
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF
       - name: Build
-        shell: bash
-        run: cmake --build build --config Release --parallel
-      - name: Bundle Windows app
-        if: runner.os == 'Windows'
-        shell: pwsh
+        run: cmake --build build --parallel 4
+      - name: Package
         run: |
-          $app = Join-Path $PWD 'build/Release/NewLeaf (Beta).exe'
-          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime "$app"
-          Compress-Archive -Path 'build/Release/*' -DestinationPath 'NewLeaf-Windows-x64.zip' -Force
-      - name: Bundle macOS app
-        if: runner.os == 'macOS'
-        run: |
-          "$QT_ROOT_DIR/bin/macdeployqt" "build/NewLeaf (Beta).app" -always-overwrite
-          ditto -c -k --sequesterRsrc --keepParent "build/NewLeaf (Beta).app" NewLeaf-macOS.zip
-      - uses: actions/upload-artifact@v4
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build\NewLeaf.exe dist\NewLeaf.exe
+      - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ runner.os == 'Windows' && 'NewLeaf-Windows-x64.zip' || 'NewLeaf-macOS.zip' }}
-          if-no-files-found: error
+          name: NewLeaf-Windows-x64
+          path: dist/NewLeaf.exe
 
-  publish-beta:
-    if: startsWith(github.ref, 'refs/heads/release/')
-    needs: build
+  macos:
+    name: macOS (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure
+        run: >-
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          -DNL_BUILD_HARNESS=OFF
+      - name: Build
+        run: cmake --build build --parallel 4
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp -R build/NewLeaf.app dist/NewLeaf.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName NewLeaf" dist/NewLeaf.app/Contents/Info.plist || true
+          ditto -c -k --keepParent dist/NewLeaf.app dist/NewLeaf-macOS.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NewLeaf-macOS-universal
+          path: dist/NewLeaf-macOS.zip
+
+  screenshots:
+    name: UI screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential libx11-dev libxext-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
+      - name: Build harness
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target newleaf_harness --parallel 4
+      - name: Render
+        run: |
+          ./build/newleaf_harness docs/screens 0 2.0 1180 760
+          ./build/newleaf_harness docs/screens 1 2.0 1180 760
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots
+          path: docs/screens/*.png
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - name: Publish NewLeaf (Beta) v0.1.0
-        uses: softprops/action-gh-release@v2
+      - name: Publish
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: v0.1.0
-          target_commitish: ${{ github.sha }}
-          name: NewLeaf (Beta) v0.1.0
-          body: |
-            First NewLeaf (Beta) release for Windows x64 and macOS.
-
-            Download the Windows ZIP, extract it, then launch `NewLeaf (Beta).exe`.
-            On macOS, download the ZIP, extract `NewLeaf (Beta).app`, and move it to Applications.
-          prerelease: true
           files: |
-            artifacts/newleaf-windows-x64/NewLeaf-Windows-x64.zip
-            artifacts/newleaf-macos/NewLeaf-macOS.zip
-
+            artifacts/NewLeaf-Windows-x64/NewLeaf.exe
+            artifacts/NewLeaf-macOS-universal/NewLeaf-macOS.zip
+          generate_release_notes: true
