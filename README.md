@@ -19,10 +19,10 @@ installation.
 
 ## Download
 
-Open the repository's **Actions** tab and download the artifact from a
-successful build. Windows builds are zipped with their Qt runtime files;
-macOS builds are distributed as a zipped `.app` bundle. These are beta builds
-and are not code-signed or notarized yet.
+Download the [NewLeaf (Beta) v0.1.0 release](https://github.com/Makerxm800/NewLeaf/releases/tag/v0.1.0).
+The Windows ZIP contains the executable and Qt runtime files. The macOS ZIP
+contains the `.app` bundle with its Qt frameworks. These beta builds are not
+code-signed or notarized yet.
 
 Published version updates are checked against the GitHub Releases page. If a
 newer release exists, NewLeaf opens that page so you can choose and download
