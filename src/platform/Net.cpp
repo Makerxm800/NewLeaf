@@ -2,6 +2,7 @@
 
 #include "core/Log.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,16 @@ namespace {
 
 #if !defined(_WIN32)
 std::string g_ca_bundle;
+
+std::string shell_quote(const std::string& s) {
+  std::string out = "'";
+  for (char c : s) {
+    if (c == '\'') out += "'\\''";
+    else out += c;
+  }
+  out += "'";
+  return out;
+}
 
 std::string find_ca_bundle() {
   if (!g_ca_bundle.empty()) return g_ca_bundle;
@@ -44,8 +55,8 @@ std::string find_ca_bundle() {
 std::string curl_capture(const std::string& url, int timeout_s, int* out_status) {
   std::string ca = find_ca_bundle();
   std::string cmd = "curl -sS -L --max-time " + std::to_string(timeout_s);
-  if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert \"" + ca + "\"";
-  cmd += " -w \"\\n%{http_code}\" \"" + url + "\" 2>/dev/null";
+  if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert " + shell_quote(ca);
+  cmd += " -w " + shell_quote("\n%{http_code}") + " " + shell_quote(url) + " 2>/dev/null";
   FILE* f = popen(cmd.c_str(), "r");
   if (!f) {
     if (out_status) *out_status = 0;
@@ -164,7 +175,7 @@ Response get(const std::string& url, int timeout_ms) {
   } while (avail > 0);
   return r;
 #else
-  int timeout_s = std::max(1, timeout_ms / 1000);
+  int timeout_s = std::max(1, (timeout_ms + 999) / 1000);
   int status = 0;
   r.body = curl_capture(url, timeout_s, &status);
   r.status = status;
@@ -199,11 +210,11 @@ bool download(const std::string& url, const std::string& dest_path, int timeout_
   std::fclose(f);
   return ok;
 #else
-  int timeout_s = std::max(1, timeout_ms / 1000);
+  int timeout_s = std::max(1, (timeout_ms + 999) / 1000);
   std::string ca = find_ca_bundle();
   std::string cmd = "curl -sS -L -f --max-time " + std::to_string(timeout_s);
-  if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert \"" + ca + "\"";
-  cmd += " -o \"" + dest_path + "\" \"" + url + "\" 2>/dev/null";
+  if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert " + shell_quote(ca);
+  cmd += " -o " + shell_quote(dest_path) + " " + shell_quote(url) + " 2>/dev/null";
   return system(cmd.c_str()) == 0;
 #endif
 }
