@@ -58,6 +58,7 @@ enum class ViewAction {
   Scan,
   IgnoreToggle,
   OpenApp,
+  OpenReleaseNotes,
   ClearHistory,
   Navigate,
 };
