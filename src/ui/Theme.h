@@ -85,14 +85,14 @@ namespace radius {
 constexpr float sm = 6;
 constexpr float md = 8;
 constexpr float lg = 12;
-constexpr float xl = 16;
-constexpr float xxl = 22;
+constexpr float xl = 14;
+constexpr float xxl = 18;
 constexpr float pill = 999;
 } // namespace radius
 
 namespace type {
-constexpr float display = 30;
-constexpr float title = 22;
+constexpr float display = 28;
+constexpr float title = 20;
 constexpr float heading = 17;
 constexpr float body = 14;
 constexpr float label = 13;
