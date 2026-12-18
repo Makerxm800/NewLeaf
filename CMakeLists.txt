@@ -148,7 +148,11 @@ if(WIN32)
   # MinGW headers default to an older target and guard it out.
   target_compile_definitions(NewLeaf PRIVATE SDL_MAIN_HANDLED WINVER=0x0603 _WIN32_WINNT=0x0603)
   if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-    target_link_options(NewLeaf PRIVATE /ENTRY:mainCRTStartup)
+    # The .rc already embeds our manifest (resource 1, type 24); stop the
+    # MSVC linker generating its own, which collides: CVTRES duplicate
+    # MANIFEST resource, then LNK1123. (lld-link doesn't generate one,
+    # which is why the clang x64 build never hit this.)
+    target_link_options(NewLeaf PRIVATE /ENTRY:mainCRTStartup /MANIFEST:NO)
   else()
     # GUI subsystem: no console window. We keep our own main(), so point the
     # entry point at the CRT startup that calls it.
