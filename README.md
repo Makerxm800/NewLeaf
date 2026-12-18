@@ -1,10 +1,11 @@
 # 🍃 NewLeaf
 
-A clean, modern, **native** software updater for **Windows and macOS**.
+A clean, modern, **native** software updater for **Windows, macOS and Linux**.
 
-NewLeaf scans the apps actually installed on your machine, shows you which ones
-are out of date, and updates them in one click — in a fast, hand-built interface
-that feels at home on both operating systems.
+NewLeaf scans the apps actually installed on your machine and checks the ones
+it knows against official vendor version feeds. When an update is available,
+**Get update** opens the vendor's official download page — NewLeaf never
+pretends an update was installed when it wasn't.
 
 <p align="center">
   <img src="docs/screens/newleaf-updates-light.png" width="820" alt="NewLeaf updates dashboard">
@@ -18,13 +19,20 @@ that feels at home on both operating systems.
 ## Features
 
 - 🔍 **Real detection** — reads the Windows registry uninstall keys (HKLM/HKCU,
-  32- and 64-bit views) and scans macOS `.app` bundles for their bundle versions.
-- ⚡ **One-click updates** — update a single app or hit **Update all**.
-- 🕒 **Background checks** — configurable scan interval (6h / 12h / daily / weekly).
-- 🚫 **Ignore list** — pin apps you never want touched; it survives rescans.
-- 🔔 **Notifications** — optional alerts when new versions appear.
-- 📜 **History** — a persistent record of what was updated and what failed.
-- 🌗 **Light, dark and system themes** with a tuned green accent palette.
+  32- and 64-bit views), scans macOS `.app` bundles, and reads Linux
+  `.desktop` entries. Demo data is only ever used by the screenshot harness.
+- 🌐 **Official version feeds** — currently Google Chrome, Microsoft Edge and
+  Mozilla Firefox. Apps without a known feed are shown as **Unknown**, never
+  as up to date.
+- ⚡ **Get update** — opens the vendor's official download page for one app or
+  every known update. You run the vendor installer; the next scan verifies it.
+- 🕒 **Automatic checks** — configurable interval (6h / 12h / daily / weekly),
+  honoured across restarts.
+- 🚫 **Ignore list** — apps you ignore stay ignored across rescans and restarts.
+- 🔔 **Notifications** — optional alerts when new versions appear (in-app toast
+  everywhere; desktop notifications on macOS/Linux).
+- 📜 **History** — a persistent record of downloads opened and failures.
+- 🌗 **Light, dark and system themes**, accent colours and optional animations.
 - 🖥️ **Crisp on every display** — the whole UI is a software-rendered,
   DPI-aware vector canvas, so it scales cleanly from 100% to 200% and beyond.
 - 📦 **Zero runtime dependencies** — fonts are embedded, SDL is linked
@@ -34,7 +42,7 @@ that feels at home on both operating systems.
 
 | Updates | Installed | History | Settings |
 |---|---|---|---|
-| See what's waiting and update it in one click | Every app NewLeaf found, searchable and filterable | A permanent audit trail | Theme, interval, toggles |
+| Known updates with official download links | Every app NewLeaf found, searchable and filterable | Downloads opened and failures | Theme, animations, interval, toggles |
 
 The app is organised around four screens in the left rail, with a top bar for
 search and quick actions.
@@ -55,22 +63,27 @@ search and quick actions.
 
 ## Usage
 
-1. Open NewLeaf — it scans your installed software automatically.
-2. Review the list of available updates.
-3. Click **Update** on a single app, or **Update all**.
-4. Check **History** to see what changed.
+1. Open NewLeaf — with automatic checks on, it scans when a check is due.
+2. Review the list of available updates. **Unknown** means NewLeaf has no
+   official version feed for that app yet.
+3. Click **Get update** to open the vendor's official download page, then run
+   the vendor installer.
+4. Scan again to verify the new version; **History** records what was opened.
 
 ## Settings
 
 | Option | Description |
 |---|---|
 | Theme | Light, dark, or follow the system |
+| Accent color | Five accent palettes |
+| Animations | Smooth button, toggle and screen transitions |
 | Automatic checks | Look for new versions in the background |
 | Check frequency | 6h, 12h, daily or weekly |
-| Install automatically | Apply updates without asking |
-| Include pre-releases | Also consider beta / RC builds |
 | Desktop notifications | Tell me when updates are ready |
-| Minimize to tray | Keep running quietly in the background |
+| Launch at login | Start NewLeaf when you sign in |
+| Install automatically | Not available yet — shown disabled in the UI |
+| Include pre-releases | Not available yet — feeds are stable-only |
+| Minimize to tray | Not available yet — no tray icon in this build |
 
 ## Building from source
 
@@ -108,8 +121,9 @@ and visual regression checks in CI:
 
 ```bash
 cmake --build build --target newleaf_harness
-./build/newleaf_harness docs/screens        # light
-./build/newleaf_harness docs/screens 1      # dark
+mkdir -p build/screenshots
+./build/newleaf_harness build/screenshots 0 2.0 1180 760   # light
+./build/newleaf_harness build/screenshots 1 2.0 1180 760   # dark
 ```
 
 ## Architecture
@@ -142,16 +156,18 @@ thread and communicates with the UI through a lock-guarded event queue.
 ## FAQ
 
 **Does it update every app?**
-It updates the apps it can identify and find a newer version for. Anything it
-can't match is shown as up to date or unknown and left untouched. Version
-lookups use each vendor's real release feed where one is known.
+No. NewLeaf checks apps it has an official version feed for (currently Chrome,
+Edge and Firefox) and opens the vendor's official download page. Anything it
+can't check is shown as **Unknown** and left untouched.
 
 **Is it safe?**
-NewLeaf only downloads updates from official sources and never touches apps on
-your ignore list. Updates are staged and verified before install.
+NewLeaf does not silently download or install third-party software, and never
+touches apps on your ignore list. It records a download as opened — not
+installed — until a later scan sees the new version.
 
 **Where are settings stored?**
-`%APPDATA%\NewLeaf` on Windows, `~/Library/Application Support/NewLeaf` on macOS.
+`%APPDATA%\NewLeaf` on Windows, `~/Library/Application Support/NewLeaf` on
+macOS, `~/.config/NewLeaf` on Linux.
 
 ## Contributing
 
