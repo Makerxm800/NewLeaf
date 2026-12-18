@@ -49,17 +49,22 @@ search and quick actions.
 
 ## Installation
 
-### Windows 10/11 (64-bit)
-1. Download `NewLeaf.exe` from the Releases page (or build it, below).
+### Windows 10/11 (64-bit and 32-bit)
+1. Download `NewLeaf-Windows-x64.exe` from the Releases page — or
+   `NewLeaf-Windows-x86.exe` (32-bit) for older / low-end laptops.
 2. Run it — no installer or runtime needed.
-3. NewLeaf is a conventional x64 Windows GUI application; pin it to Start or the
-   taskbar if you like.
+3. Pin it to Start or the taskbar if you like.
 
 ### macOS 11+ (Apple Silicon & Intel)
-1. Download `NewLeaf.app` (zip) from Releases.
-2. Drag it to `/Applications` and open it.
+1. Download `NewLeaf-macOS.zip` from Releases (universal build).
+2. Drag `NewLeaf.app` to `/Applications` and open it.
 3. Builds are unsigned by default; right-click → **Open** the first time, or sign
    and notarise with your own Apple developer certificate.
+
+### Linux (x64)
+1. Download `NewLeaf-Linux-x64.tar.gz` from Releases and extract it.
+2. Run `./NewLeaf-Linux-x64/NewLeaf`. It needs X11 libraries and a recent
+   glibc/libstdc++ (any current desktop distro has them).
 
 ## Usage
 
