@@ -11,12 +11,12 @@ Theme Theme::make_light() {
   Theme t;
   t.dark = false;
 
-  t.window_bg = hex(0xF2F4F1);
-  t.sidebar_bg = hex(0xE9EDE7);
+  t.window_bg = hex(0xF4F6F4);
+  t.sidebar_bg = hex(0xECEFEA);
   t.surface = hex(0xFFFFFF);
   t.surface_hover = hex(0xF1F5EF);
   t.surface_raised = hex(0xFFFFFF);
-  t.surface_sunken = hex(0xEDF1E9);
+  t.surface_sunken = hex(0xE9EEE8);
   t.hairline = hexa(0x1E3A24, 0x1A);
   t.hairline_strong = hexa(0x1E3A24, 0x2E);
 
@@ -43,8 +43,8 @@ Theme Theme::make_light() {
   t.shadow = hexa(0x14210F, 0x12);
   t.overlay = hexa(0x101A0C, 0x60);
 
-  t.hero_from = hex(0xE6F4EA);
-  t.hero_to = hex(0xF2F4F1);
+  t.hero_from = hex(0xE3F1E7);
+  t.hero_to = hex(0xF4F6F4);
   return t;
 }
 
@@ -52,12 +52,12 @@ Theme Theme::make_dark() {
   Theme t;
   t.dark = true;
 
-  t.window_bg = hex(0x0E1512);
-  t.sidebar_bg = hex(0x111A15);
-  t.surface = hex(0x16211B);
-  t.surface_hover = hex(0x1D2A22);
-  t.surface_raised = hex(0x1B2720);
-  t.surface_sunken = hex(0x101914);
+  t.window_bg = hex(0x101512);
+  t.sidebar_bg = hex(0x141A16);
+  t.surface = hex(0x1A211C);
+  t.surface_hover = hex(0x232C25);
+  t.surface_raised = hex(0x202822);
+  t.surface_sunken = hex(0x151B17);
   t.hairline = hexa(0xD8F5E0, 0x14);
   t.hairline_strong = hexa(0xD8F5E0, 0x24);
 
@@ -84,8 +84,8 @@ Theme Theme::make_dark() {
   t.shadow = hexa(0x000000, 0x40);
   t.overlay = hexa(0x020604, 0xA0);
 
-  t.hero_from = hex(0x14281C);
-  t.hero_to = hex(0x0E1512);
+  t.hero_from = hex(0x17301F);
+  t.hero_to = hex(0x101512);
   return t;
 }
 
