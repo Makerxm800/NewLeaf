@@ -40,13 +40,14 @@ class App {
 
   // Exposed for the offline renderer / screenshots.
   UpdateEngine& engine() { return engine_; }
-  void set_screen(Screen s) { chrome_.active = s; }
+  void set_screen(Screen s) { chrome_.active = s; transition_ = 1.0f; }
   void set_theme_mode(ThemeMode mode);
   void apply_theme();
   // Test/automation hooks: inject a pointer position and click without SDL.
   void inject_mouse(float x, float y, bool click) {
     mx_ = x;
     my_ = y;
+    mouse_down_ = click;
     if (click) mouse_clicked_ = true;
   }
   void inject_wheel(float dy) { wheel_ += dy; }
@@ -61,7 +62,8 @@ class App {
   void handle_events(bool* quit);
   void handle_shell_click();
   void layout(const Canvas* c = nullptr);
-  void draw_window_controls(Canvas* c, InputState& input);
+  void navigate(Screen s);
+  void show_toast(const std::string& text, float seconds = 2.5f);
   void draw_toast(Canvas* c, float dt);
 
   SDL_Window* window_ = nullptr;
@@ -94,6 +96,9 @@ class App {
 
   double last_time_ = 0.0;
   float toast_timer_ = 0.0f;
+  float toast_total_ = 0.0f;
+  float transition_ = 1.0f;
+  int texture_w_ = 0, texture_h_ = 0;
   std::string toast_text_;
 
   // Timing for animated number roll-ups etc.
