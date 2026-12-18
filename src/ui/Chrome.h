@@ -30,6 +30,7 @@ struct ChromeState {
   bool search_hover = false;
   std::string search_text;
   bool window_maximized = false;
+  bool mouse_down = false;
   int hover_win = -1;  // 0 min, 1 max, 2 close
 };
 

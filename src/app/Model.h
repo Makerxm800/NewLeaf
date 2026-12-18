@@ -2,6 +2,7 @@
 // settings that drive the update engine.
 #pragma once
 
+#include <cstdint>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@ enum class UpdateState {
   Installing,
   Done,
   Failed,
+  OpenedExternal,
   Ignored,
   Unknown,
 };
@@ -23,7 +25,9 @@ enum class AppCategory { Browser, Developer, Media, Productivity, Utility, Secur
 
 struct Version {
   int major = 0, minor = 0, patch = 0, build = 0;
+  std::string prerelease;
   std::string raw;
+  bool valid = false;
 
   static Version parse(const std::string& s);
   bool operator<(const Version& o) const;
@@ -43,6 +47,8 @@ struct InstalledApp {
   std::string latest_version;
   std::string release_notes;
   std::string install_path;
+  std::string update_url;      // official download page, when known
+  bool is_demo = false;        // harness/test data only; never a real scan result
   uint64_t download_size = 0; // bytes for the update payload
   uint64_t installed_size = 0;
   bool is_ignored = false;
@@ -56,9 +62,11 @@ struct InstalledApp {
 
   bool has_update() const {
     return state == UpdateState::UpdateAvailable || state == UpdateState::Downloading ||
-           state == UpdateState::Installing;
+           state == UpdateState::Installing || state == UpdateState::Failed;
   }
-  bool actionable() const { return has_update() && !is_ignored && state != UpdateState::Installing; }
+  bool actionable() const {
+    return (state == UpdateState::UpdateAvailable || state == UpdateState::Failed) && !is_ignored;
+  }
 };
 
 struct HistoryEntry {
@@ -79,10 +87,18 @@ struct Settings {
   bool notifications = true;
   bool auto_update_all = false;
   bool include_prerelease = false;
-  bool minimize_to_tray = true;
+  bool minimize_to_tray = false;  // reserved; tray icon is not implemented yet
   bool launch_at_login = false;
-  bool limit_bandwidth = false;
-  int bandwidth_kbps = 0;
+  bool animations = true;
+
+  bool operator==(const Settings& o) const {
+    return theme_mode == o.theme_mode && accent_index == o.accent_index &&
+           auto_check == o.auto_check && check_interval_hours == o.check_interval_hours &&
+           notifications == o.notifications && auto_update_all == o.auto_update_all &&
+           include_prerelease == o.include_prerelease && minimize_to_tray == o.minimize_to_tray &&
+           launch_at_login == o.launch_at_login && animations == o.animations;
+  }
+  bool operator!=(const Settings& o) const { return !(*this == o); }
 };
 
 struct AppSnapshot {

@@ -26,21 +26,32 @@ struct UiFonts {
   Font* pick(FontWeight w) const;
 };
 
-// Animation state for a widget, advanced by tick().
+// Animation state for a widget, advanced by tick() with exponential easing
+// so motion is frame-rate independent and settles smoothly.
 struct Anim {
-  float t = 0.0f;      // current 0..1 value
-  float target = 0.0f; // 0 or 1
-  float speed = 14.0f; // units per second-ish
+  float t = 0.0f;
+  float target = 0.0f;
+  float speed = 16.0f;
+  bool initialized = false;
 
   void set(bool on) { target = on ? 1.0f : 0.0f; }
-  void tick(float dt) {
-    float d = target - t;
-    float step = speed * dt;
-    if (std::fabs(d) <= step) t = target;
-    else t += (d > 0 ? step : -step);
+  void tick(float dt, bool enabled = true) {
+    if (!initialized || !enabled || dt <= 0.0f) {
+      if (!initialized || !enabled) t = target;
+      initialized = true;
+      return;
+    }
+    float k = 1.0f - std::exp(-speed * dt);
+    t += (target - t) * k;
+    if (std::fabs(target - t) < 0.001f) t = target;
     t = clampf(t, 0.0f, 1.0f);
   }
 };
+
+// Per-frame animation context set by the app shell before drawing.
+void set_animation_context(float dt, bool enabled, float clock_seconds);
+bool animations_enabled();
+float animation_dt();
 
 // Button visual variants.
 enum class ButtonStyle { Primary, Secondary, Ghost, Danger, Soft };
@@ -67,7 +78,8 @@ void draw_card(Canvas* c, const Theme& theme, const Rect& box, float radius = ra
                bool raised = false, Color fill = Color(0, 0, 0, 0));
 
 // A toggle switch. Returns true when clicked.
-bool draw_toggle(Canvas* c, const Theme& theme, const Rect& box, bool on, bool hover);
+bool draw_toggle(Canvas* c, const Theme& theme, const Rect& box, bool on, bool hover,
+                 bool enabled = true, const std::string& id = std::string());
 
 // A segmented control. Returns the newly selected index, or -1 if unchanged.
 int draw_segmented(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
@@ -82,7 +94,8 @@ void draw_badge(Canvas* c, const UiFonts& fonts, const Rect& box, const std::str
                 bool dot = false);
 
 // A progress bar.
-void draw_progress(Canvas* c, const Theme& theme, const Rect& box, float t, Color fill, float radius = 999);
+void draw_progress(Canvas* c, const Theme& theme, const Rect& box, float t, Color fill, float radius = 999,
+                   bool animated = true);
 
 // A section label (small, uppercase, tracked).
 void draw_section_label(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color color);

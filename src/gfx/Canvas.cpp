@@ -105,8 +105,6 @@ struct RoundRectSDF {
     // Center of rect.
     float cx = r.cx(), cy = r.cy();
     float hx = r.w * 0.5f, hy = r.h * 0.5f;
-    float qx = std::fabs(px - cx) - (hx - 0.0f);
-    float qy = std::fabs(py - cy) - (hy - 0.0f);
     // Choose radius based on quadrant.
     float radius;
     bool rightSide = px >= cx, bottomSide = py >= cy;

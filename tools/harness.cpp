@@ -12,7 +12,7 @@
 #include "ui/App.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "../../third_party/stb/stb_image_write.h"
+#include "../third_party/stb/stb_image_write.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -53,8 +53,7 @@ int main(int argc, char** argv) {
     e.success = (i != 4);
     snap.history.push_back(e);
   }
-  app.engine().mutable_snapshot() = snap;
-  app.engine().settings().auto_check = true;
+  app.engine().set_snapshot_for_test(snap);  // demo data: harness only, never a real scan
 
   nl::Canvas canvas;
   canvas.resize(int(w * scale), int(h * scale));
@@ -67,10 +66,9 @@ int main(int argc, char** argv) {
     if (!only.empty() && only != names[i]) continue;
     app.set_screen(screens[i]);
     // The harness forces a theme through the app's public rendering path.
-    // We call render twice so layout-dependent hit regions settle.
+    // Render several frames so layout and animations settle deterministically.
     canvas.clear(nl::Color::rgb(0xFFFFFF));
-    app.render_frame(&canvas, 0.016f);
-    app.render_frame(&canvas, 0.016f);
+    for (int f = 0; f < 24; ++f) app.render_frame(&canvas, 0.016f);
     std::string path = out_dir + "/newleaf-" + names[i] + (dark ? "-dark" : "-light") + ".png";
     write_png(path.c_str(), canvas);
   }

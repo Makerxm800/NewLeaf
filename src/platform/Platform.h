@@ -2,7 +2,7 @@
 //
 // Windows: reads the registry uninstall keys (HKLM/HKCU, 32/64-bit views).
 // macOS:   scans /Applications and ~/Applications bundles for CFBundle versions.
-// Other:   returns a small demo catalog so the UI is fully testable anywhere.
+// Linux:   scans .desktop entries. Demo data is never merged into real scans.
 #pragma once
 
 #include "app/Model.h"
@@ -20,9 +20,30 @@ std::string os_name();
 // Enumerate installed applications. May be slow; call off the UI thread.
 std::vector<InstalledApp> enumerate_installed_apps();
 
-// Read the newest published version for an app from its update channel.
-// Returns an empty string when no upstream is known.
+struct UpdateInfo {
+  std::string latest_version;
+  std::string download_url;  // official vendor download page
+};
+
+// Read the newest published version from a known official feed. Empty fields
+// mean NewLeaf does not know — callers must show "unknown", not "up to date".
+UpdateInfo lookup_update(const InstalledApp& app);
 std::string lookup_latest_version(const InstalledApp& app);
+
+// Extract the newest Stable-channel version for a platform/architecture from
+// Microsoft's Edge products feed. The feed lists Dev/Beta first, so taking the
+// first ProductVersion in the document would report a prerelease as stable.
+// Exposed for tests.
+std::string parse_edge_stable_version(const std::string& json, const std::string& platform_name,
+                                      const std::string& arch);
+
+// Best-effort desktop notification. Returns false when the platform has no
+// usable notification mechanism; the app still shows its in-app toast.
+bool notify(const std::string& title, const std::string& body);
+
+// Register/remove launch-at-login for the current executable.
+bool set_launch_at_login(bool enabled);
+std::string executable_path();
 
 // Where settings/history are persisted ("%APPDATA%/NewLeaf", "~/Library/...")
 std::string config_dir();
@@ -44,7 +65,7 @@ bool system_accent_available();
 // Number of logical CPU cores, used to size the worker pool.
 int cpu_count();
 
-// A short, stable per-machine id used to seed the demo catalog.
+// A short, stable per-machine id (diagnostics only).
 std::string machine_id();
 
 } // namespace platform

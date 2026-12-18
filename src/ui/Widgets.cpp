@@ -3,6 +3,7 @@
 #include "gfx/Font.h"
 
 #include <cmath>
+#include <unordered_map>
 
 namespace nl {
 
@@ -15,6 +16,35 @@ Font* UiFonts::pick(FontWeight w) const {
   }
   return regular;
 }
+
+namespace {
+float g_anim_dt = 0.016f;
+bool g_anim_enabled = true;
+float g_anim_clock = 0.0f;
+std::unordered_map<std::string, Anim>& anim_registry() {
+  static std::unordered_map<std::string, Anim> registry;
+  return registry;
+}
+float animated(const std::string& key, bool on, float speed = 16.0f) {
+  Anim& a = anim_registry()[key];
+  a.speed = speed;
+  a.set(on);
+  a.tick(g_anim_dt, g_anim_enabled);
+  return a.t;
+}
+std::string rect_key(const char* kind, const Rect& r, const std::string& label) {
+  return std::string(kind) + ":" + label + ":" + std::to_string(int(r.x)) + ":" +
+         std::to_string(int(r.w)) + "x" + std::to_string(int(r.h));
+}
+}  // namespace
+
+void set_animation_context(float dt, bool enabled, float clock_seconds) {
+  g_anim_dt = dt;
+  g_anim_enabled = enabled;
+  g_anim_clock = clock_seconds;
+}
+bool animations_enabled() { return g_anim_enabled; }
+float animation_dt() { return g_anim_dt; }
 
 Color seed_color(uint32_t seed, bool dark) {
   // A palette of tasteful hues that read well on both light and dark surfaces.
@@ -81,14 +111,14 @@ void draw_card(Canvas* c, const Theme& t, const Rect& box, float radius, bool ra
 void draw_app_tile(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& box, const std::string& glyph,
                    uint32_t seed, float radius) {
   Color base = seed_color(seed, t.dark);
-  Color top = base.lighten(t.dark ? 0.12f : 0.18f);
-  c->fill_round_rect(box, Corners(radius), Gradient{top, base});
-  // Soft top highlight.
-  c->fill_round_rect(Rect(box.x, box.y, box.w, box.h * 0.5f), Corners(radius, radius, 0, 0),
-                     Color::rgba(0xFFFFFF, t.dark ? 0x14 : 0x26));
-  float size = box.h * 0.42f;
-  Color fg = Color::rgba(0xFFFFFF, 0xE8);
-  c->draw_text_centered(fonts.pick(FontWeight::Bold), glyph, box, fg, FontWeight::Bold, size, TextAlign::Center);
+  // Flat tinted tile with a coloured mark: calmer and more modern than a
+  // glossy gradient, and it keeps long lists visually quiet.
+  c->fill_round_rect(box, radius, base.with_alpha(t.dark ? 0.20f : 0.14f));
+  c->stroke_round_rect(box.inset(0.5f), radius, 1.0f, base.with_alpha(t.dark ? 0.28f : 0.20f));
+  float size = box.h * 0.38f;
+  Color fg = t.dark ? base.lighten(0.25f) : base.darken(0.12f);
+  c->draw_text_centered(fonts.pick(FontWeight::Bold), glyph, box, fg, FontWeight::Bold, size,
+                        TextAlign::Center);
 }
 
 ButtonResult draw_button(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& box,
@@ -97,25 +127,27 @@ ButtonResult draw_button(Canvas* c, const UiFonts& fonts, const Theme& t, const 
   ButtonResult r;
   r.hovered = hover;
   r.pressed = pressed && enabled;
-  Color bg = button_bg(t, style, hover, pressed, enabled);
+  float hover_t = animated(rect_key("btn-hover", box, label), hover && enabled, 18.0f);
+  float press_t = animated(rect_key("btn-press", box, label), pressed && enabled, 26.0f);
+  Color bg = button_bg(t, style, false, false, enabled)
+                 .mix(button_bg(t, style, true, false, enabled), hover_t)
+                 .mix(button_bg(t, style, true, true, enabled), press_t);
   Color fg = button_fg(t, style, enabled);
 
   // Depth: primary/danger get a soft shadow.
-  if ((style == ButtonStyle::Primary || style == ButtonStyle::Danger) && enabled && !pressed) {
-    Color sh = style == ButtonStyle::Danger ? t.danger.with_alpha(0.28f) : t.accent.with_alpha(0.30f);
-    c->drop_shadow(box, Corners(radius), sh, 0.0f, 10.0f, 0.0f, 3.0f);
+  if ((style == ButtonStyle::Primary || style == ButtonStyle::Danger) && enabled) {
+    Color sh = style == ButtonStyle::Danger ? t.danger : t.accent;
+    c->drop_shadow(box.offset(0, -hover_t * 1.0f), Corners(radius),
+                   sh.with_alpha(0.16f + 0.14f * hover_t - 0.10f * press_t), 0.0f,
+                   8.0f + 6.0f * hover_t, 0.0f, 2.0f + hover_t);
   }
+  Rect draw = box.inset(press_t * 1.0f, press_t * 0.75f).offset(0, -hover_t * 0.5f + press_t * 0.5f);
   if (style == ButtonStyle::Secondary) {
-    c->fill_round_rect(box, radius, bg);
-    c->stroke_round_rect(box.inset(0.5f), radius, 1.0f, t.hairline_strong);
-  } else if (bg.a > 0) {
-    Rect draw = box;
-    if (pressed && enabled) draw = box.offset(0, 1.0f);
     c->fill_round_rect(draw, radius, bg);
-    if (style == ButtonStyle::Primary || style == ButtonStyle::Danger) {
-      c->fill_round_rect(Rect(draw.x, draw.y, draw.w, draw.h * 0.5f), Corners(radius, radius, 0, 0),
-                         Color::rgba(0xFFFFFF, 0x14));
-    }
+    c->stroke_round_rect(draw.inset(0.5f), radius, 1.0f,
+                         t.hairline_strong.mix(t.accent, hover_t * 0.35f));
+  } else if (bg.a > 0) {
+    c->fill_round_rect(draw, radius, bg);
   }
 
   float fs = type::label;
@@ -133,56 +165,87 @@ ButtonResult draw_button(Canvas* c, const UiFonts& fonts, const Theme& t, const 
   return r;
 }
 
-ButtonResult draw_icon_button(Canvas* c, const Theme& t, const Rect& box, Icon icon, bool hover, bool pressed,
-                              bool enabled, Color tint) {
+ButtonResult draw_icon_button(Canvas* c, const Theme& t, const Rect& box, Icon icon, bool hover,
+                              bool pressed, bool enabled, Color tint) {
   ButtonResult r;
   r.hovered = hover;
   r.pressed = pressed && enabled;
-  if (hover && enabled) {
-    c->fill_round_rect(box, std::min(box.w, box.h) * 0.5f, t.surface_hover.with_alpha(t.dark ? 0.9f : 1.0f));
+  float hover_t = animated(rect_key("icon-hover", box, std::to_string(int(icon))), hover && enabled, 18.0f);
+  float press_t = animated(rect_key("icon-press", box, std::to_string(int(icon))), pressed && enabled, 26.0f);
+  if (hover_t > 0.01f) {
+    Rect bg = box.inset((1.0f - hover_t) * 3.0f + press_t * 1.0f);
+    c->fill_round_rect(bg, std::min(bg.w, bg.h) * 0.32f,
+                       t.surface_hover.with_alpha((t.dark ? 0.9f : 1.0f) * hover_t));
   }
-  Color fg = tint.a ? tint : t.text_secondary;
+  Color fg = tint.a ? tint : t.text_secondary.mix(t.text_primary, hover_t);
   if (!enabled) fg = fg.with_alpha(0.4f);
-  Rect ib = box.inset(std::min(box.w, box.h) * 0.28f);
-  draw_icon(c, icon, ib, fg, 1.8f);
+  float inset = std::min(box.w, box.h) * (0.29f - hover_t * 0.02f + press_t * 0.02f);
+  draw_icon(c, icon, box.inset(inset), fg, 1.8f);
   return r;
 }
 
-bool draw_toggle(Canvas* c, const Theme& t, const Rect& box, bool on, bool hover) {
+bool draw_toggle(Canvas* c, const Theme& t, const Rect& box, bool on, bool hover, bool enabled,
+                 const std::string& id) {
   float h = box.h;
   Rect track(box.x, box.cy() - h * 0.5f, box.w, h);
-  Color offTrack = t.dark ? Color::rgba(0xFFFFFF, 0x1E) : Color::rgba(0x1E3A24, 0x22);
-  Color bg = on ? t.accent : offTrack;
-  if (hover && !on) bg = offTrack.lighten(0.06f);
-  c->fill_round_rect(track, h * 0.5f, bg);
+  float on_t = animated("toggle:" + (id.empty() ? rect_key("t", box, "") : id), on, 18.0f);
+  float hover_t = animated("toggle-hover:" + (id.empty() ? rect_key("t", box, "") : id),
+                           hover && enabled, 18.0f);
+  Color offTrack = t.dark ? Color::rgba(0xFFFFFF, 0x24) : Color::rgba(0x1E3A24, 0x2A);
+  Color bg = offTrack.mix(t.accent, on_t);
+  if (!enabled) bg = bg.mix(t.surface_sunken, 0.55f);
+  Rect draw_track = track.inset(-hover_t * 0.5f, -hover_t * 0.5f);
+  c->fill_round_rect(draw_track, draw_track.h * 0.5f, bg);
   float knobR = h * 0.5f - 3.0f;
-  float knobX = on ? track.right() - knobR - 3.0f : track.x + knobR + 3.0f;
+  float knobX = lerpf(track.x + knobR + 3.0f, track.right() - knobR - 3.0f, ease::out_cubic(on_t));
   c->drop_shadow(Rect(knobX - knobR, track.cy() - knobR, knobR * 2, knobR * 2), Corners(knobR),
-                 Color::rgba(0x000000, 0x30), 0.0f, 4.0f, 0.0f, 1.0f);
-  c->fill_circle(knobX, track.cy(), knobR, Color(255, 255, 255));
+                 Color::rgba(0x000000, enabled ? 0x30 : 0x18), 0.0f, 4.0f, 0.0f, 1.0f);
+  c->fill_circle(knobX, track.cy(), knobR,
+                 enabled ? Color(255, 255, 255) : Color(235, 238, 235));
   return false;
 }
 
 int draw_segmented(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& box, const std::string* labels,
                    int count, int selected, int hover_index) {
-  (void)hover_index;
   c->fill_round_rect(box, radius::lg, t.surface_sunken);
+  c->stroke_round_rect(box.inset(0.5f), radius::lg, 1.0f, t.hairline);
   float segW = box.w / float(count);
-  int result = -1;
-  // Draw selection pill first.
+  std::string key = "segmented:";
+  for (int i = 0; i < count; ++i) key += labels[i] + "|";
+  key += std::to_string(int(box.x));
+  // Animate a continuous selection position so the pill glides between cells.
+  Anim& pos = anim_registry()[key];
+  pos.speed = 14.0f;
+  if (!pos.initialized) {
+    pos.t = float(selected);
+    pos.target = float(selected);
+    pos.initialized = true;
+  } else {
+    pos.target = float(selected);
+    if (!g_anim_enabled || g_anim_dt <= 0.0f) pos.t = pos.target;
+    else {
+      float k = 1.0f - std::exp(-pos.speed * g_anim_dt);
+      pos.t += (pos.target - pos.t) * k;
+      if (std::fabs(pos.target - pos.t) < 0.001f) pos.t = pos.target;
+    }
+  }
   if (selected >= 0 && selected < count) {
-    Rect pill(box.x + segW * selected + 3, box.y + 3, segW - 6, box.h - 6);
+    Rect pill(box.x + segW * pos.t + 3, box.y + 3, segW - 6, box.h - 6);
     c->drop_shadow(pill, Corners(radius::md), t.shadow, 0.0f, 6.0f, 0.0f, 1.0f);
     c->fill_round_rect(pill, radius::md, t.surface);
+    c->stroke_round_rect(pill.inset(0.5f), radius::md, 1.0f, t.hairline);
   }
   for (int i = 0; i < count; ++i) {
     Rect cell(box.x + segW * i, box.y, segW, box.h);
     bool isSel = i == selected;
-    Color fg = isSel ? t.text_primary : t.text_secondary;
+    float hover_t = animated(key + ":hover:" + std::to_string(i), i == hover_index && !isSel, 18.0f);
+    if (hover_t > 0.01f)
+      c->fill_round_rect(cell.inset(3), radius::md, t.surface_hover.with_alpha(0.55f * hover_t));
+    Color fg = isSel ? t.text_primary : t.text_secondary.mix(t.text_primary, hover_t);
     c->draw_text_centered(fonts.pick(isSel ? FontWeight::SemiBold : FontWeight::Medium), labels[i], cell, fg,
                           isSel ? FontWeight::SemiBold : FontWeight::Medium, type::label, TextAlign::Center);
   }
-  return result;
+  return -1;
 }
 
 bool draw_search_field(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& box, const std::string& text,
@@ -231,14 +294,19 @@ void draw_badge(Canvas* c, const UiFonts& fonts, const Rect& box, const std::str
   (void)pad;
 }
 
-void draw_progress(Canvas* c, const Theme& t, const Rect& box, float p, Color fill, float rad) {
+void draw_progress(Canvas* c, const Theme& t, const Rect& box, float p, Color fill, float rad, bool animated) {
   c->fill_round_rect(box, rad, t.dark ? Color::rgba(0xFFFFFF, 0x16) : Color::rgba(0x1E3A24, 0x12));
   p = saturate(p);
   if (p <= 0.001f) return;
   float w = std::max(box.h, box.w * p);
   c->fill_round_rect(Rect(box.x, box.y, w, box.h), rad, fill);
-  // Sheen along the top of the fill.
-  c->fill_round_rect(Rect(box.x, box.y, w, box.h * 0.5f), Corners(rad, rad, 0, 0), Color::rgba(0xFFFFFF, 0x18));
+  if (animated && g_anim_enabled && p < 0.999f) {
+    float phase = std::fmod(g_anim_clock * 0.55f, 1.4f) - 0.2f;
+    float sx = box.x + w * phase;
+    float sw = std::max(18.0f, w * 0.22f);
+    Rect sheen(std::max(box.x, sx), box.y, std::min(sw, box.x + w - std::max(box.x, sx)), box.h);
+    if (sheen.w > 0) c->fill_round_rect(sheen, rad, Color::rgba(0xFFFFFF, 0x22));
+  }
 }
 
 void draw_section_label(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color color) {
