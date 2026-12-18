@@ -14,6 +14,21 @@
 #include <cstring>
 
 namespace {
+// setenv/unsetenv are POSIX; the MSVC CRT only has _putenv_s.
+void set_env(const char* name, const char* value) {
+#if defined(_WIN32)
+  _putenv_s(name, value);
+#else
+  setenv(name, value, 1);
+#endif
+}
+void unset_env(const char* name) {
+#if defined(_WIN32)
+  _putenv_s(name, "");
+#else
+  unsetenv(name);
+#endif
+}
 int g_failures = 0;
 #define CHECK(cond, msg)                                     \
   do {                                                       \
@@ -141,7 +156,7 @@ int main() {
 
   std::printf("settings persistence + ignore merge + auto-check\n");
   {
-    setenv("NEWLEAF_CONFIG_DIR", "/tmp/newleaf-ui-test-config", 1);
+    set_env("NEWLEAF_CONFIG_DIR", "/tmp/newleaf-ui-test-config");
     nl::UpdateEngine writer;
     writer.set_persistence_enabled(true);
     nl::Settings saved = writer.settings();
@@ -172,7 +187,7 @@ int main() {
     due.check_interval_hours = 6;
     reader3.commit_settings(due);
     CHECK(reader3.auto_check_due(2000000000), "auto-check is due when never scanned");
-    unsetenv("NEWLEAF_CONFIG_DIR");
+    unset_env("NEWLEAF_CONFIG_DIR");
   }
 
   std::printf("tiny window (layout stress)\n");
