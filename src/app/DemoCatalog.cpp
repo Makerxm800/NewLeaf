@@ -51,6 +51,7 @@ std::vector<InstalledApp> make_demo_catalog() {
     a.download_size = s.size;
     a.installed_size = s.size * 3;
     a.id = std::string("demo:") + s.name;
+    a.is_demo = true;
     a.state = UpdateState::UpdateAvailable;
     a.last_checked = 1700000000;
     apps.push_back(a);
