@@ -4,6 +4,8 @@
 #include "platform/Net.h"
 
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,16 +35,6 @@ namespace nl {
 namespace platform {
 
 namespace {
-
-bool dir_exists(const std::string& path) {
-#if defined(_WIN32)
-  DWORD a = GetFileAttributesA(path.c_str());
-  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-#else
-  struct stat st;
-  return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-#endif
-}
 
 void mkdirs(const std::string& path) {
 #if defined(_WIN32)
@@ -77,6 +69,78 @@ std::string home_dir() {
 }
 #endif
 
+
+std::string lower_copy(std::string s) {
+  for (auto& c : s) c = char(std::tolower((unsigned char)c));
+  return s;
+}
+
+#if !defined(_WIN32)
+// POSIX single-quote escaping for the few places that must use a shell
+// (open/xdg-open/notify-send). Paths and URLs are data, never shell code.
+std::string shell_quote(const std::string& s) {
+  std::string out = "'";
+  for (char c : s) {
+    if (c == '\'') out += "'\\''";
+    else out += c;
+  }
+  out += "'";
+  return out;
+}
+#endif
+
+AppCategory guess_category(const std::string& name, const std::string& publisher) {
+  std::string n = lower_copy(name + " " + publisher);
+  auto has = [&](const char* needle) { return n.find(needle) != std::string::npos; };
+  if (has("chrome") || has("firefox") || has("microsoft edge") || has("brave") || has("opera") ||
+      has("browser") || has("chromium"))
+    return AppCategory::Browser;
+  if (has("visual studio") || has("vscode") || has("code") || has("git") || has("python") ||
+      has("node") || has("jdk") || has("java") || has("docker") || has("cmake") ||
+      has("jetbrains") || has("android studio") || has("terminal"))
+    return AppCategory::Developer;
+  if (has("vlc") || has("spotify") || has("obs") || has("audacity") || has("media") ||
+      has("codec") || has("photoshop") || has("gimp") || has("blender") || has("player"))
+    return AppCategory::Media;
+  if (has("office") || has("word") || has("excel") || has("notion") || has("obsidian") ||
+      has("acrobat") || has("libreoffice") || has("notepad") || has("writer") || has("calc"))
+    return AppCategory::Productivity;
+  if (has("defender") || has("norton") || has("mcafee") || has("kaspersky") ||
+      has("antivirus") || has("bitdefender") || has("security"))
+    return AppCategory::Security;
+  if (has("teams") || has("zoom") || has("discord") || has("skype") || has("whatsapp") ||
+      has("telegram") || has("slack") || has("signal"))
+    return AppCategory::Communication;
+  if (has("7-zip") || has("winrar") || has("ccleaner") || has("powertoys") || has("driver") ||
+      has("archive") || has("utility"))
+    return AppCategory::Utility;
+  return AppCategory::Other;
+}
+
+std::string glyph_for(const std::string& name) {
+  std::string letters;
+  bool start = true;
+  for (char c : name) {
+    if (std::isalnum((unsigned char)c)) {
+      if (start) letters += char(std::toupper((unsigned char)c));
+      start = false;
+      if (letters.size() >= 2) break;
+    } else {
+      start = true;
+    }
+  }
+  if (letters.size() == 1) {
+    for (char c : name) {
+      if (std::isalpha((unsigned char)c) && char(std::toupper((unsigned char)c)) != letters[0]) {
+        letters += char(std::toupper((unsigned char)c));
+        break;
+      }
+    }
+  }
+  if (letters.empty()) letters = "?";
+  return letters;
+}
+
 #if defined(_WIN32)
 std::wstring widen(const std::string& s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -110,49 +174,6 @@ bool read_reg_dword(HKEY key, const wchar_t* name, DWORD* out) {
   return r == ERROR_SUCCESS && type == REG_DWORD;
 }
 
-AppCategory guess_category(const std::string& name, const std::string& publisher) {
-  std::string n;
-  n.reserve(name.size());
-  for (char c : name) n += char(tolower((unsigned char)c));
-  auto has = [&](const char* s) { return n.find(s) != std::string::npos; };
-  if (has("chrome") || has("firefox") || has("edge") || has("brave") || has("opera") || has("browser"))
-    return AppCategory::Browser;
-  if (has("visual studio") || has("vscode") || has("git") || has("python") || has("node") || has("jdk") ||
-      has("java") || has("docker") || has("cmake") || has("clion") || has("jetbrains") || has("android studio"))
-    return AppCategory::Developer;
-  if (has("vlc") || has("spotify") || has("obs") || has("audacity") || has("media") || has("codec") ||
-      has("photoshop") || has("gimp") || has("blender"))
-    return AppCategory::Media;
-  if (has("office") || has("word") || has("excel") || has("notion") || has("obsidian") || has("acrobat") ||
-      has("libreoffice") || has("slack") || has("notepad"))
-    return AppCategory::Productivity;
-  if (has("defender") || has("norton") || has("mcafee") || has("kaspersky") || has("antivirus") || has("bitdefender"))
-    return AppCategory::Security;
-  if (has("teams") || has("zoom") || has("discord") || has("skype") || has("whatsapp") || has("telegram"))
-    return AppCategory::Communication;
-  if (has("7-zip") || has("winrar") || has("ccleaner") || has("powertoys") || has("driver"))
-    return AppCategory::Utility;
-  (void)publisher;
-  return AppCategory::Other;
-}
-
-std::string glyph_for(const std::string& name) {
-  // Two-letter mark from the app name, skipping generic words.
-  std::string letters;
-  bool start = true;
-  for (char c : name) {
-    if (std::isalpha((unsigned char)c)) {
-      if (start) letters += char(std::toupper((unsigned char)c));
-      start = false;
-      if (letters.size() >= 2) break;
-    } else {
-      start = true;
-    }
-  }
-  if (letters.empty()) letters = "?";
-  return letters;
-}
-
 std::vector<InstalledApp> scan_windows() {
   std::vector<InstalledApp> apps;
   struct Root {
@@ -183,6 +204,8 @@ std::vector<InstalledApp> scan_windows() {
       read_reg_string(item, L"InstallLocation", &installLocation);
       read_reg_string(item, L"UninstallString", &uninstall);
       bool sysComp = read_reg_dword(item, L"SystemComponent", &systemComponent) && systemComponent == 1;
+      DWORD estimatedKb = 0;
+      bool hasEstimatedSize = read_reg_dword(item, L"EstimatedSize", &estimatedKb);
       RegCloseKey(item);
       if (!hasName || displayName.empty()) continue;
       if (sysComp) continue;
@@ -199,9 +222,12 @@ std::vector<InstalledApp> scan_windows() {
       a.install_path = installLocation;
       a.icon_glyph = glyph_for(displayName);
       a.category = guess_category(displayName, publisher);
-      a.id = "win:" + publisher + ":" + displayName;
-      a.last_checked = std::time(nullptr) - 3600;
-      apps.push_back(a);
+      a.id = "win:" + lower_copy(publisher) + ":" + lower_copy(displayName);
+      if (hasEstimatedSize) a.installed_size = uint64_t(estimatedKb) * 1024ULL;
+      a.state = UpdateState::Unknown;
+      bool duplicate = false;
+      for (const auto& existing : apps) if (existing.id == a.id) duplicate = true;
+      if (!duplicate) apps.push_back(a);
       (void)windowsInstaller;
     }
     RegCloseKey(key);
@@ -214,7 +240,7 @@ std::vector<InstalledApp> scan_windows() {
 // Read version keys from an Info.plist by shelling out to `defaults` (cheap and
 // robust) with readability fallback via PlistBuddy.
 std::string plist_value(const std::string& plist, const std::string& key) {
-  std::string cmd = "defaults read \"" + plist + "\" " + key + " 2>/dev/null";
+  std::string cmd = "defaults read " + shell_quote(plist) + " " + key + " 2>/dev/null";
   FILE* f = popen(cmd.c_str(), "r");
   if (!f) return {};
   char buf[512];
@@ -226,7 +252,7 @@ std::string plist_value(const std::string& plist, const std::string& key) {
 }
 
 std::string plist_buddy(const std::string& plist, const std::string& key) {
-  std::string cmd = "/usr/libexec/PlistBuddy -c \"Print :" + key + "\" \"" + plist + "\" 2>/dev/null";
+  std::string cmd = "/usr/libexec/PlistBuddy -c " + shell_quote("Print :" + key) + " " + shell_quote(plist) + " 2>/dev/null";
   FILE* f = popen(cmd.c_str(), "r");
   if (!f) return {};
   char buf[512];
@@ -253,7 +279,7 @@ void scan_bundle_dir(const std::string& dir, std::vector<InstalledApp>& apps) {
     std::string version = plist_value(plist, "CFBundleShortVersionString");
     if (version.empty()) version = plist_buddy(plist, "CFBundleShortVersionString");
     std::string bundleId = plist_value(plist, "CFBundleIdentifier");
-    std::string publisher = plist_value(plist, "LSApplicationCategoryType");
+    std::string publisher;  // bundle category is not a publisher; do not fake one
 
     InstalledApp a;
     a.name = dispName;
@@ -261,9 +287,11 @@ void scan_bundle_dir(const std::string& dir, std::vector<InstalledApp>& apps) {
     a.install_path = bundle;
     a.icon_glyph = glyph_for(dispName);
     a.category = guess_category(dispName, publisher);
-    a.id = "mac:" + (bundleId.empty() ? name : bundleId);
-    a.last_checked = std::time(nullptr) - 7200;
-    apps.push_back(a);
+    a.id = "mac:" + lower_copy(bundleId.empty() ? name : bundleId);
+    a.state = UpdateState::Unknown;
+    bool duplicate = false;
+    for (const auto& existing : apps) if (existing.id == a.id) duplicate = true;
+    if (!duplicate) apps.push_back(a);
   }
   closedir(d);
 }
@@ -277,58 +305,74 @@ std::vector<InstalledApp> scan_macos() {
 }
 #endif // __APPLE__
 
-// A tasteful demo catalog used on unsupported platforms and as a supplement
-// when a machine genuinely has no detectable apps (e.g. containers/CI).
-std::vector<InstalledApp> demo_catalog() {
-  struct Seed {
-    const char* name;
-    const char* publisher;
-    const char* glyph;
-    AppCategory cat;
-    const char* installed;
-    const char* latest;
-    uint64_t size;
-  };
-  static const Seed seeds[] = {
-      {"Google Chrome", "Google LLC", "GC", AppCategory::Browser, "121.0.6167.85", "122.0.6261.94", 118'000'000},
-      {"Visual Studio Code", "Microsoft", "VS", AppCategory::Developer, "1.86.0", "1.87.2", 96'000'000},
-      {"Spotify", "Spotify AB", "SP", AppCategory::Media, "1.2.31", "1.2.33", 74'000'000},
-      {"Git", "Git Project", "GI", AppCategory::Developer, "2.43.0", "2.44.0", 62'000'000},
-      {"Firefox", "Mozilla", "FF", AppCategory::Browser, "122.0", "123.0.1", 143'000'000},
-      {"7-Zip", "Igor Pavlov", "7Z", AppCategory::Utility, "23.01", "24.03", 1'600'000},
-      {"VLC media player", "VideoLAN", "VL", AppCategory::Media, "3.0.20", "3.0.21", 40'000'000},
-      {"Node.js", "OpenJS Foundation", "NJ", AppCategory::Developer, "20.11.0", "21.7.1", 28'000'000},
-      {"Zoom", "Zoom Video", "ZM", AppCategory::Communication, "5.15.7", "5.17.5", 85'000'000},
-      {"Obsidian", "Obsidian", "OB", AppCategory::Productivity, "1.5.3", "1.5.8", 68'000'000},
-      {"OBS Studio", "OBS Project", "OS", AppCategory::Media, "30.0.0", "30.0.2", 132'000'000},
-      {"Notion", "Notion Labs", "NO", AppCategory::Productivity, "3.7.0", "3.8.1", 92'000'000},
-      {"LibreOffice", "The Document Foundation", "LO", AppCategory::Productivity, "7.5.9", "7.6.5", 320'000'000},
-      {"Python 3.12", "Python Software Foundation", "PY", AppCategory::Developer, "3.12.1", "3.12.3", 26'000'000},
-      {"Blender", "Blender Foundation", "BL", AppCategory::Media, "4.0.2", "4.1.1", 290'000'000},
-      {"Slack", "Slack Technologies", "SL", AppCategory::Communication, "4.36.2", "4.38.0", 104'000'000},
-      {"PowerToys", "Microsoft", "PT", AppCategory::Utility, "0.76.0", "0.79.0", 150'000'000},
-      {"Docker Desktop", "Docker Inc.", "DK", AppCategory::Developer, "4.27.0", "4.29.0", 540'000'000},
-      {"Thunderbird", "Mozilla", "TB", AppCategory::Communication, "115.5.0", "115.9.0", 58'000'000},
-      {"Audacity", "Muse Group", "AU", AppCategory::Media, "3.4.0", "3.5.0", 44'000'000},
-  };
-  std::vector<InstalledApp> apps;
-  for (const auto& s : seeds) {
+#if defined(__linux__)
+std::string desktop_value(const std::string& text, const char* key) {
+  std::string prefix = std::string(key) + "=";
+  size_t pos = 0;
+  bool in_entry = false;
+  while (pos < text.size()) {
+    size_t eol = text.find('\n', pos);
+    std::string line = text.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line == "[Desktop Entry]") in_entry = true;
+    else if (!line.empty() && line.front() == '[') in_entry = false;
+    else if (in_entry && line.rfind(prefix, 0) == 0) return line.substr(prefix.size());
+    if (eol == std::string::npos) break;
+    pos = eol + 1;
+  }
+  return {};
+}
+
+void scan_desktop_dir(const std::string& dir, std::vector<InstalledApp>& apps,
+                      std::set<std::string>& seen) {
+  DIR* d = opendir(dir.c_str());
+  if (!d) return;
+  struct dirent* ent;
+  while ((ent = readdir(d)) != nullptr) {
+    std::string file = ent->d_name;
+    if (file.size() < 9 || file.substr(file.size() - 8) != ".desktop") continue;
+    std::string path = dir + "/" + file;
+    std::string text;
+    if (!read_file(path, &text)) continue;
+    if (desktop_value(text, "Type") != "Application") continue;
+    if (lower_copy(desktop_value(text, "NoDisplay")) == "true") continue;
+    std::string name = desktop_value(text, "Name");
+    if (name.empty()) continue;
+    std::string id = "linux:" + lower_copy(file.substr(0, file.size() - 8));
+    if (!seen.insert(id).second) continue;
     InstalledApp a;
-    a.name = s.name;
-    a.publisher = s.publisher;
-    a.icon_glyph = s.glyph;
-    a.category = s.cat;
-    a.installed_version = s.installed;
-    a.latest_version = s.latest;
-    a.download_size = s.size;
-    a.installed_size = s.size * 3;
-    a.id = std::string("demo:") + s.name;
-    a.state = UpdateState::UpdateAvailable;
-    a.last_checked = std::time(nullptr) - 1800;
+    a.id = id;
+    a.name = name;
+    a.publisher = desktop_value(text, "X-Flatpak") == "" ? "" : "Flatpak";
+    // NOTE: the .desktop "Version" key is the desktop-entry spec version
+    // (usually 1.0), not the app version. Only AppImage records a real one.
+    a.installed_version = desktop_value(text, "X-AppImage-Version");
+    if (a.installed_version.empty()) a.installed_version = "unknown";
+    a.install_path = path;
+    a.icon_glyph = glyph_for(name);
+    a.category = guess_category(name + " " + desktop_value(text, "Categories"), a.publisher);
+    a.state = UpdateState::Unknown;
     apps.push_back(a);
   }
+  closedir(d);
+}
+
+std::vector<InstalledApp> scan_linux() {
+  std::vector<InstalledApp> apps;
+  std::set<std::string> seen;
+  const char* xdg = getenv("XDG_DATA_HOME");
+  scan_desktop_dir(xdg && *xdg ? std::string(xdg) + "/applications"
+                               : home_dir() + "/.local/share/applications", apps, seen);
+  scan_desktop_dir("/usr/local/share/applications", apps, seen);
+  scan_desktop_dir("/usr/share/applications", apps, seen);
+  scan_desktop_dir("/var/lib/flatpak/exports/share/applications", apps, seen);
+  scan_desktop_dir(home_dir() + "/.local/share/flatpak/exports/share/applications", apps, seen);
+  std::sort(apps.begin(), apps.end(), [](const InstalledApp& a, const InstalledApp& b) {
+    return lower_copy(a.name) < lower_copy(b.name);
+  });
   return apps;
 }
+#endif
 
 } // namespace
 
@@ -344,34 +388,121 @@ OS os() {
 #endif
 }
 
-// Known upstream version feeds. The engine only reports a newer version when a
-// feed genuinely responds; everything else stays as the installed version.
+// Known official version feeds. Only exact, well-known products are matched:
+// a fuzzy match could report another product's version as an update.
 struct VersionFeed {
-  const char* id;      // prefix match against app name or publisher
-  const char* url;     // JSON endpoint
+  const char* name;          // normalized exact app name
+  const char* url;           // JSON endpoint
   const char* version_key;
+  const char* download_url;  // official vendor page
 };
 
-static const VersionFeed kFeeds[] = {
-    {"chrome", "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?page_size=1",
-     "version"},
-    {"google chrome", "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?page_size=1",
-     "version"},
-    {"edge", "https://edgeupdates.microsoft.com/api/products?view=enterprise", "ProductVersion"},
-};
+std::string chrome_feed_url() {
+#if defined(_WIN32)
+  return "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?page_size=1";
+#elif defined(__APPLE__)
+  return "https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions?page_size=1";
+#else
+  return "https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions?page_size=1";
+#endif
+}
 
-std::string lookup_feed_version(const std::string& appName) {
-  std::string lower;
-  lower.reserve(appName.size());
-  for (char c : appName) lower += char(tolower((unsigned char)c));
-  for (const auto& feed : kFeeds) {
-    if (lower.find(feed.id) == std::string::npos) continue;
-    auto resp = net::get(feed.url, 5000);
-    if (!resp.ok() || resp.body.empty()) return {};
-    std::string v = net::json_field(resp.body, feed.version_key);
-    if (!v.empty()) return v;
+namespace {
+// Value of the first "key":"value" string field at or after `from`.
+std::string json_string_after(const std::string& json, const char* key, size_t from,
+                              size_t* value_end = nullptr) {
+  std::string needle = std::string("\"") + key + "\"";
+  size_t p = json.find(needle, from);
+  if (p == std::string::npos) return {};
+  p = json.find(':', p + needle.size());
+  if (p == std::string::npos) return {};
+  ++p;
+  while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\n')) ++p;
+  if (p >= json.size() || json[p] != '"') return {};
+  size_t begin = ++p;
+  while (p < json.size() && json[p] != '"') {
+    if (json[p] == '\\' && p + 1 < json.size()) ++p;
+    ++p;
   }
-  return {};
+  if (value_end) *value_end = p;
+  return json.substr(begin, p - begin);
+}
+}  // namespace
+
+std::string parse_edge_stable_version(const std::string& json, const std::string& platform_name,
+                                      const std::string& arch) {
+  // Walk top-level products; only the Stable channel counts. Within it, take
+  // the newest release matching this platform/architecture (the feed carries
+  // several releases per product, newest first but not guaranteed).
+  size_t pos = 0;
+  while (true) {
+    size_t value_end = 0;
+    std::string product = json_string_after(json, "Product", pos, &value_end);
+    if (product.empty()) return {};
+    size_t next = json.find("\"Product\"", value_end);
+    if (product == "Stable") {
+      std::string best;
+      size_t rpos = value_end;
+      while (true) {
+        size_t pend = 0;
+        std::string plat = json_string_after(json, "Platform", rpos, &pend);
+        if (plat.empty() || (next != std::string::npos && pend > next)) break;
+        std::string release_arch = json_string_after(json, "Architecture", pend);
+        std::string version = json_string_after(json, "ProductVersion", pend);
+        if (plat == platform_name && release_arch == arch && Version::parse(version).valid &&
+            (best.empty() || Version::parse(best) < Version::parse(version)))
+          best = version;
+        rpos = pend;
+      }
+      return best;
+    }
+    if (next == std::string::npos) return {};
+    pos = next;
+  }
+}
+
+UpdateInfo lookup_update(const InstalledApp& app) {
+  if (app.is_demo) return {app.latest_version, app.update_url};
+  std::string name = lower_copy(app.name);
+  struct Feed { std::string url; const char* key; const char* download; bool edge = false; };
+  Feed feed;
+  bool known = true;
+  if (name == "google chrome" || name == "chrome") {
+    feed = {chrome_feed_url(), "version", "https://www.google.com/chrome/"};
+  } else if (name == "microsoft edge" || name == "edge") {
+    feed = {"https://edgeupdates.microsoft.com/api/products?view=enterprise", "ProductVersion",
+            "https://www.microsoft.com/edge/download", true};
+  } else if (name == "mozilla firefox" || name == "firefox") {
+    feed = {"https://product-details.mozilla.org/1.0/firefox_versions.json",
+            "LATEST_FIREFOX_VERSION", "https://www.mozilla.org/firefox/download/thanks/"};
+  } else {
+    known = false;
+  }
+  if (!known) return {};
+  auto resp = net::get(feed.url, 5000);
+  if (!resp.ok() || resp.body.empty()) return {};
+  std::string version;
+  if (feed.edge) {
+#if defined(_WIN32)
+    const char* plat = "Windows";
+#if defined(_M_ARM64)
+    const char* arch = "arm64";
+#else
+    const char* arch = "x64";
+#endif
+#elif defined(__APPLE__)
+    const char* plat = "MacOS";
+    const char* arch = "universal";
+#else
+    const char* plat = "Linux";
+    const char* arch = "x64";
+#endif
+    version = parse_edge_stable_version(resp.body, plat, arch);
+  } else {
+    version = net::json_field(resp.body, feed.key);
+  }
+  if (!Version::parse(version).valid) return {};
+  return {version, feed.download};
 }
 
 std::string os_name() {
@@ -384,38 +515,28 @@ std::string os_name() {
 }
 
 std::vector<InstalledApp> enumerate_installed_apps() {
-  std::vector<InstalledApp> apps;
+  // Real detection only. Demo data belongs in the harness/tests and must
+  // never be presented to a user as software on their machine.
 #if defined(_WIN32)
-  apps = scan_windows();
+  return scan_windows();
 #elif defined(__APPLE__)
-  apps = scan_macos();
+  return scan_macos();
+#elif defined(__linux__)
+  return scan_linux();
+#else
+  return {};
 #endif
-  if (apps.empty()) apps = demo_catalog();
-
-  // Merge in the demo catalog so the app feels alive in screenshots/CI. Real
-  // apps take priority; demo entries only fill gaps.
-  if (os() == OS::Linux || os() == OS::Unknown) return apps;
-  auto demo = demo_catalog();
-  for (auto& d : demo) {
-    bool found = false;
-    for (auto& a : apps) {
-      if (a.name == d.name) { found = true; break; }
-    }
-    if (!found) apps.push_back(d);
-  }
-  return apps;
 }
 
 std::string lookup_latest_version(const InstalledApp& app) {
-  // Only hit the network when the app maps to a known feed; this keeps scans
-  // fast and avoids hammering upstreams.
-  std::string v = lookup_feed_version(app.name);
-  if (!v.empty()) return v;
-  (void)app;
-  return {};
+  return lookup_update(app).latest_version;
 }
 
 std::string config_dir() {
+  if (const char* override_dir = getenv("NEWLEAF_CONFIG_DIR"); override_dir && *override_dir) {
+    mkdirs(override_dir);
+    return override_dir;
+  }
 #if defined(_WIN32)
   char buf[MAX_PATH];
   if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, buf))) {
@@ -436,6 +557,11 @@ std::string config_dir() {
 }
 
 std::string data_dir() {
+  if (const char* override_dir = getenv("NEWLEAF_CONFIG_DIR"); override_dir && *override_dir) {
+    std::string p = std::string(override_dir) + "/data";
+    mkdirs(p);
+    return p;
+  }
 #if defined(_WIN32)
   char buf[MAX_PATH];
   if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, buf))) {
@@ -475,13 +601,24 @@ bool read_file(const std::string& path, std::string* out) {
 }
 
 bool write_file(const std::string& path, const std::string& contents) {
-  std::ofstream f(path, std::ios::binary);
-  if (!f) return false;
-  f.write(contents.data(), std::streamsize(contents.size()));
-  return bool(f);
+  // Write-then-rename so a crash cannot leave a half-written settings file.
+  std::string tmp = path + ".tmp";
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(contents.data(), std::streamsize(contents.size()));
+    f.flush();
+    if (!f) return false;
+  }
+#if defined(_WIN32)
+  return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+  return std::rename(tmp.c_str(), path.c_str()) == 0;
+#endif
 }
 
 bool launch_installer(const std::string& path) {
+  if (path.empty() || !file_exists(path)) return false;
 #if defined(_WIN32)
   SHELLEXECUTEINFOA sei = {};
   sei.cbSize = sizeof(sei);
@@ -489,12 +626,14 @@ bool launch_installer(const std::string& path) {
   sei.lpVerb = "open";
   sei.lpFile = path.c_str();
   sei.nShow = SW_SHOWNORMAL;
-  return ShellExecuteExA(&sei) != 0;
+  bool ok = ShellExecuteExA(&sei) != 0;
+  if (sei.hProcess) CloseHandle(sei.hProcess);
+  return ok;
 #elif defined(__APPLE__)
-  std::string cmd = "open \"" + path + "\" >/dev/null 2>&1 &";
+  std::string cmd = "open " + shell_quote(path) + " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
 #else
-  std::string cmd = "xdg-open \"" + path + "\" >/dev/null 2>&1 &";
+  std::string cmd = "xdg-open " + shell_quote(path) + " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
 #endif
 }
@@ -502,14 +641,119 @@ bool launch_installer(const std::string& path) {
 bool open_path(const std::string& path) { return launch_installer(path); }
 
 bool open_url(const std::string& url) {
+  // Only web URLs may leave the app; never file:, shell schemes, or raw paths.
+  if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) return false;
 #if defined(_WIN32)
   return ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > (HINSTANCE)32;
 #elif defined(__APPLE__)
-  std::string cmd = "open \"" + url + "\" >/dev/null 2>&1 &";
+  std::string cmd = "open " + shell_quote(url) + " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
 #else
-  std::string cmd = "xdg-open \"" + url + "\" >/dev/null 2>&1 &";
+  std::string cmd = "xdg-open " + shell_quote(url) + " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
+#endif
+}
+
+bool notify(const std::string& title, const std::string& body) {
+#if defined(__APPLE__)
+  auto applescript_string = [](const std::string& v) {
+    std::string out = "\"";
+    for (char c : v) {
+      if (c == '"' || c == '\\') out += '\\';
+      out += c;
+    }
+    return out + "\"";
+  };
+  std::string script = "display notification " + applescript_string(body) + " with title " +
+                       applescript_string(title);
+  std::string cmd = "osascript -e " + shell_quote(script) + " >/dev/null 2>&1 &";
+  return system(cmd.c_str()) == 0;
+#elif defined(__linux__)
+  std::string cmd = "notify-send " + shell_quote(title) + " " + shell_quote(body) +
+                    " >/dev/null 2>&1 &";
+  return system(cmd.c_str()) == 0;
+#else
+  (void)title;
+  (void)body;
+  return false;  // Windows: in-app toast only until a tray icon exists
+#endif
+}
+
+std::string executable_path() {
+#if defined(_WIN32)
+  char buf[MAX_PATH] = {0};
+  DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+  return n ? std::string(buf, n) : std::string();
+#elif defined(__APPLE__)
+  char buf[4096] = {0};
+  uint32_t size = sizeof(buf);
+  return _NSGetExecutablePath(buf, &size) == 0 ? std::string(buf) : std::string();
+#elif defined(__linux__)
+  char buf[4096] = {0};
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  return n > 0 ? std::string(buf, size_t(n)) : std::string();
+#else
+  return {};
+#endif
+}
+
+bool set_launch_at_login(bool enabled) {
+  std::string exe = executable_path();
+  if (exe.empty()) return false;
+#if defined(_WIN32)
+  HKEY key = nullptr;
+  if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                    KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+    return false;
+  LONG result;
+  if (enabled) {
+    std::string quoted = "\"" + exe + "\"";
+    result = RegSetValueExA(key, "NewLeaf", 0, REG_SZ,
+                            reinterpret_cast<const BYTE*>(quoted.c_str()),
+                            DWORD(quoted.size() + 1));
+  } else {
+    result = RegDeleteValueA(key, "NewLeaf");
+    if (result == ERROR_FILE_NOT_FOUND) result = ERROR_SUCCESS;
+  }
+  RegCloseKey(key);
+  return result == ERROR_SUCCESS;
+#elif defined(__APPLE__)
+  std::string dir = home_dir() + "/Library/LaunchAgents";
+  mkdirs(dir);
+  std::string path = dir + "/app.newleaf.updater.plist";
+  if (!enabled) return std::remove(path.c_str()) == 0 || !file_exists(path);
+  auto xml_escape = [](std::string v) {
+    std::string out;
+    for (char c : v) {
+      if (c == '&') out += "&amp;";
+      else if (c == '<') out += "&lt;";
+      else if (c == '>') out += "&gt;";
+      else out += c;
+    }
+    return out;
+  };
+  std::string plist =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+      "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+      "<plist version=\"1.0\"><dict>"
+      "<key>Label</key><string>app.newleaf.updater</string>"
+      "<key>ProgramArguments</key><array><string>" + xml_escape(exe) + "</string></array>"
+      "<key>RunAtLoad</key><true/>"
+      "</dict></plist>\n";
+  return write_file(path, plist);
+#elif defined(__linux__)
+  std::string dir = home_dir() + "/.config/autostart";
+  mkdirs(dir);
+  std::string path = dir + "/newleaf.desktop";
+  if (!enabled) return std::remove(path.c_str()) == 0 || !file_exists(path);
+  std::string desktop =
+      "[Desktop Entry]\nType=Application\nName=NewLeaf\nExec=\"" + exe +
+      "\"\nX-GNOME-Autostart-enabled=true\n";
+  return write_file(path, desktop);
+#else
+  (void)enabled;
+  return false;
 #endif
 }
 
@@ -534,6 +778,13 @@ bool system_prefers_dark() {
   bool got = fgets(buf, sizeof(buf), f) != nullptr;
   pclose(f);
   return got && std::strncmp(buf, "Dark", 4) == 0;
+#elif defined(__linux__)
+  FILE* f = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r");
+  if (!f) return false;
+  char buf[64] = {0};
+  bool got = fgets(buf, sizeof(buf), f) != nullptr;
+  pclose(f);
+  return got && std::strstr(buf, "dark") != nullptr;
 #else
   return false;
 #endif
