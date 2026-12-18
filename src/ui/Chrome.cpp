@@ -11,13 +11,8 @@ namespace {
 void draw_nav_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& row, Icon icon,
                   const std::string& label, int badge, bool active, bool hover) {
   float r = radius::lg;
-  if (active) {
-    c->fill_round_rect(row, r, t.accent_soft);
-    // Left accent bar.
-    c->fill_round_rect(Rect(row.x - 10, row.y + row.h * 0.28f, 3.0f, row.h * 0.44f), 2.0f, t.accent);
-  } else if (hover) {
-    c->fill_round_rect(row, r, t.surface_hover);
-  }
+  if (hover && !active) c->fill_round_rect(row, r, t.surface_hover.with_alpha(0.75f));
+  (void)active;  // active pill is drawn once, animated, by draw_sidebar
 
   Color fg = active ? t.accent_text : t.text_secondary;
   float iconSize = 19.0f;
@@ -70,8 +65,25 @@ SidebarLayout draw_sidebar(Canvas* c, const UiFonts& fonts, const Theme& t, cons
   (void)installed_count;
 
   float y = L.logo.bottom() + 22;
+  for (int i = 0; i < 4; ++i) L.nav_items[i] = Rect(x, y + i * 46, w, 42);
+  {
+    // One gliding selection pill behind the active row.
+    static Anim nav_pos;
+    float target = float(state.active);
+    if (!nav_pos.initialized) {
+      nav_pos.t = target;
+      nav_pos.initialized = true;
+    }
+    nav_pos.target = target;
+    // tick() clamps to 0..1, so advance the continuous position manually.
+    if (!animations_enabled()) nav_pos.t = target;
+    else nav_pos.t += (target - nav_pos.t) * (1.0f - std::exp(-14.0f * animation_dt()));
+    if (std::fabs(target - nav_pos.t) < 0.001f) nav_pos.t = target;
+    Rect pill(x, y + nav_pos.t * 46.0f, w, 42);
+    c->fill_round_rect(pill, radius::lg, t.accent_soft);
+    c->fill_round_rect(Rect(pill.x + 2, pill.y + pill.h * 0.30f, 3.0f, pill.h * 0.40f), 2.0f, t.accent);
+  }
   for (int i = 0; i < 4; ++i) {
-    L.nav_items[i] = Rect(x, y, w, 42);
     draw_nav_row(c, fonts, t, L.nav_items[i], items[i].icon, items[i].label, items[i].badge,
                  state.active == items[i].screen, state.hover_index == i);
     y += 46;
@@ -82,7 +94,7 @@ SidebarLayout draw_sidebar(Canvas* c, const UiFonts& fonts, const Theme& t, cons
   float fy = area.bottom() - footerH - 8;
   L.scan_button = Rect(x, fy, w, 40);
   bool hoverScan = state.hover_top_icon == 100;
-  draw_button(c, fonts, t, L.scan_button, "Scan for updates", ButtonStyle::Secondary, hoverScan, false, Icon::Refresh,
+  draw_button(c, fonts, t, L.scan_button, "Scan for updates", ButtonStyle::Secondary, hoverScan, hoverScan && state.mouse_down, Icon::Refresh,
               true, true, radius::lg);
 
   L.footer_settings = Rect(x, fy + 46, w, 34);
@@ -113,7 +125,7 @@ TopBarLayout draw_top_bar(Canvas* c, const UiFonts& fonts, const Theme& t, const
 
   // Right-aligned controls. Reserve room for the window buttons first so the
   // search field and quick actions never collide with them.
-  float controlsReserve = L.is_mac ? 0.0f : 146.0f;
+  float controlsReserve = 0.0f;  // native window frame owns min/max/close
   float right = area.right() - 20 - controlsReserve;
   if (L.is_mac) right -= 8; // traffic lights handle themselves
   L.refresh_button = Rect(right - 36, area.cy() - 17, 34, 34);
@@ -160,19 +172,10 @@ TopBarLayout draw_top_bar(Canvas* c, const UiFonts& fonts, const Theme& t, const
   draw_icon_button(c, t, L.refresh_button, Icon::Refresh, state.hover_top_icon == 1, false);
   draw_icon_button(c, t, L.theme_button, t.dark ? Icon::Sun : Icon::Moon, state.hover_top_icon == 2, false);
 
-  // Window controls (Windows style). On macOS we let the native traffic lights
-  // show through by leaving that area empty.
-  if (!L.is_mac) {
-    float bw = 46, bh = 32;
-    L.win_controls = Rect(area.right() - bw * 3, area.y, bw * 3, bh);
-    L.win_min = Rect(area.right() - bw * 3, area.y, bw, bh);
-    L.win_max = Rect(area.right() - bw * 2, area.y, bw, bh);
-    L.win_close = Rect(area.right() - bw, area.y, bw, bh);
-    // These sit above the title area; draw only when hovered would be nicer,
-    // but a persistent set reads more like a real Windows app.
-    auto hovered = [&](const Rect& r) { return r.contains(Vec2(state.hover_top_icon == 3 ? -1 : -1, -1)); };
-    (void)hovered;
-  }
+  // Native frame provides window controls on every platform; drawing a
+  // second custom set inside the client area looked broken and had no drag
+  // region. Layout rects stay empty so hit-testing ignores them.
+  L.win_min = L.win_max = L.win_close = L.win_controls = Rect();
   return L;
 }
 
