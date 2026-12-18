@@ -11,14 +11,14 @@
 #endif
 
 #include <cmath>
-#include <cstring>
+#include <ctime>
 #include <thread>
 
 namespace nl {
 
 namespace {
-constexpr int kSidebarWidth = 232;
-constexpr int kTopBarHeight = 64;
+constexpr int kSidebarWidth = 216;
+constexpr int kTopBarHeight = 60;
 
 } // namespace
 
@@ -64,20 +64,29 @@ bool App::init() {
   if (scale_ < 1.0f) scale_ = 1.0f;
 
   texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, draw_w, draw_h);
+  texture_w_ = draw_w;
+  texture_h_ = draw_h;
   if (!texture_) {
     NL_LOGE("CreateTexture failed: %s", SDL_GetError());
     return false;
   }
   SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE);
 
+  engine_.set_persistence_enabled(live_);
   engine_.load_state();
-  theme_mode_ = ThemeMode(engine_.settings().theme_mode);
+  {
+    int mode = engine_.settings().theme_mode;
+    theme_mode_ = ThemeMode(mode < 0 ? 0 : (mode > 2 ? 2 : mode));
+  }
   apply_theme();
-  engine_.on_notify = [](const std::string& title, const std::string& body) {
-    NL_LOGI("notify: %s - %s", title.c_str(), body.c_str());
+  engine_.on_notify = [this](const std::string& title, const std::string& body) {
+    show_toast(body, 3.5f);
+    if (engine_.settings().notifications) platform::notify(title, body);
   };
+  SDL_StartTextInput();
   engine_.start();
-  engine_.scan(true);
+  // Respect the auto-check setting and interval instead of scanning blindly.
+  if (engine_.auto_check_due(std::time(nullptr))) engine_.scan(true);
 
   last_time_ = double(SDL_GetTicks()) / 1000.0;
   NL_LOGI("NewLeaf started (%dx%d @ %.1fx)", draw_w, draw_h, scale_);
@@ -89,12 +98,12 @@ void App::load_fonts() {
   font_medium_.load_weight(FontWeight::Medium, kFontMedium_data, kFontMediumSize);
   font_semibold_.load_weight(FontWeight::SemiBold, kFontSemiBold_data, kFontSemiBoldSize);
   font_bold_.load_weight(FontWeight::Bold, kFontBold_data, kFontBoldSize);
-  // A single atlas is shared across weights (each face keeps its own glyphs).
-  // We simply point every weight at the same object that owns the atlas.
+  // Each weight has its own embedded face; use them all so the type
+  // hierarchy is real rather than regular text everywhere.
   fonts_.regular = &font_regular_;
-  fonts_.medium = &font_regular_;
-  fonts_.semibold = &font_regular_;
-  fonts_.bold = &font_regular_;
+  fonts_.medium = &font_medium_;
+  fonts_.semibold = &font_semibold_;
+  fonts_.bold = &font_bold_;
 }
 
 void App::apply_theme() {
@@ -120,6 +129,7 @@ void App::run() {
     handle_events(&quit);
 
     engine_.pump();
+    if (!engine_.is_busy() && engine_.auto_check_due(std::time(nullptr))) engine_.check_all();
 
     // Auto-dismiss toast.
     if (toast_timer_ > 0) {
@@ -130,6 +140,20 @@ void App::run() {
     // Render to the framebuffer at device resolution.
     int dw = 0, dh = 0;
     SDL_GetRendererOutputSize(renderer_, &dw, &dh);
+    int win_w = 0, win_h = 0;
+    SDL_GetWindowSize(window_, &win_w, &win_h);
+    if (win_w > 0) scale_ = std::max(1.0f, float(dw) / float(win_w));
+    if (dw != texture_w_ || dh != texture_h_) {
+      // The streaming texture is fixed-size: recreate it on resize or the
+      // image stretches and the upload can write out of bounds.
+      if (texture_) SDL_DestroyTexture(texture_);
+      texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888,
+                                   SDL_TEXTUREACCESS_STREAMING, dw, dh);
+      if (texture_) SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE);
+      texture_w_ = dw;
+      texture_h_ = dh;
+    }
+    if (!texture_) break;
     canvas_.resize(dw, dh);
     canvas_.set_scale(scale_);
     render_frame(&canvas_, dt);
@@ -140,7 +164,7 @@ void App::run() {
     SDL_RenderPresent(renderer_);
   }
 
-  if (live_) engine_.save_state();
+  engine_.save_state();
   engine_.stop();
 }
 
@@ -191,21 +215,30 @@ void App::handle_events(bool* quit) {
       case SDL_MOUSEBUTTONUP:
         if (e.button.button == SDL_BUTTON_LEFT) mouse_down_ = false;
         break;
-      case SDL_MOUSEWHEEL:
-        wheel_ += e.wheel.y * 60.0f;
+      case SDL_MOUSEWHEEL: {
+        float amount = e.wheel.preciseY != 0.0f ? e.wheel.preciseY : float(e.wheel.y);
+        if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) amount = -amount;
+        wheel_ += amount * 48.0f;
         break;
+      }
       case SDL_KEYDOWN:
         if (e.key.keysym.sym == SDLK_ESCAPE) {
           if (chrome_.search_focused) chrome_.search_focused = false;
           else if (chrome_.search_text.size()) chrome_.search_text.clear();
         } else if (e.key.keysym.sym == SDLK_TAB) {
-          static int idx = 0;
-          idx = (idx + 1) % 4;
-          chrome_.active = Screen(idx);
+          int idx = (int(chrome_.active) + 1) % 4;
+          navigate(Screen(idx));
+        } else if ((e.key.keysym.mod & (KMOD_CTRL | KMOD_GUI)) && e.key.keysym.sym == SDLK_f) {
+          chrome_.search_focused = true;
         } else if (chrome_.search_focused) {
           SDL_Keycode k = e.key.keysym.sym;
-          if (k == SDLK_BACKSPACE && !chrome_.search_text.empty()) chrome_.search_text.pop_back();
-          else if (k == SDLK_RETURN) chrome_.search_focused = false;
+          if (k == SDLK_BACKSPACE && !chrome_.search_text.empty()) {
+            // Erase one UTF-8 code point, not one byte.
+            size_t n = chrome_.search_text.size();
+            size_t i = n - 1;
+            while (i > 0 && (uint8_t(chrome_.search_text[i]) & 0xC0) == 0x80) --i;
+            chrome_.search_text.erase(i);
+          } else if (k == SDLK_RETURN) chrome_.search_focused = false;
         }
         break;
       case SDL_TEXTINPUT:
@@ -214,6 +247,23 @@ void App::handle_events(bool* quit) {
     }
   }
   // SDL doesn't always deliver motion before click; keep mx_/my_ current.
+}
+
+void App::navigate(Screen s) {
+  if (chrome_.active != s) transition_ = 0.0f;
+  chrome_.active = s;
+  chrome_.search_text.clear();
+  chrome_.search_focused = false;
+  updates_state_.scroll = 0;
+  installed_state_.scroll = 0;
+  history_state_.scroll = 0;
+  settings_state_.scroll = 0;
+}
+
+void App::show_toast(const std::string& text, float seconds) {
+  toast_text_ = text;
+  toast_timer_ = seconds;
+  toast_total_ = seconds;
 }
 
 void App::handle_shell_click() {
@@ -227,32 +277,23 @@ void App::handle_shell_click() {
 
   // Sidebar navigation.
   for (int i = 0; i < 4; ++i) {
-    if (hit(sidebar_layout_.nav_items[i])) {
-      chrome_.active = Screen(i);
-      chrome_.search_text.clear();
-      chrome_.search_focused = false;
-      updates_state_.scroll = 0;
-      installed_state_.scroll = 0;
-      history_state_.scroll = 0;
-      settings_state_.scroll = 0;
-    }
+    if (hit(sidebar_layout_.nav_items[i])) navigate(Screen(i));
   }
   if (hit(sidebar_layout_.scan_button)) {
     engine_.scan(true);
-    toast_text_ = "Scanning for updates\u2026";
-    toast_timer_ = 2.5f;
+    show_toast("Scanning for updates\u2026");
   }
 
   // Top bar.
   if (hit(topbar_layout_.theme_button)) {
     set_theme_mode(theme_mode_ == ThemeMode::Dark ? ThemeMode::Light : ThemeMode::Dark);
-    engine_.mutable_settings().theme_mode = int(theme_mode_);
-    if (live_) engine_.save_state();
+    Settings next = engine_.settings();
+    next.theme_mode = int(theme_mode_);
+    engine_.commit_settings(next);
   }
   if (hit(topbar_layout_.refresh_button)) {
     engine_.check_all();
-    toast_text_ = "Checking all apps\u2026";
-    toast_timer_ = 2.5f;
+    show_toast("Checking all apps\u2026");
   }
   if (topbar_layout_.search.w > 0 && hit(topbar_layout_.search)) {
     chrome_.search_focused = true;
@@ -260,13 +301,6 @@ void App::handle_shell_click() {
     chrome_.search_focused = false;
   }
 
-  // Window controls.
-  if (hit(topbar_layout_.win_min)) SDL_MinimizeWindow(window_);
-  if (hit(topbar_layout_.win_max)) {
-    if (SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED) SDL_RestoreWindow(window_);
-    else SDL_MaximizeWindow(window_);
-  }
-  if (hit(topbar_layout_.win_close)) quitting_ = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +308,15 @@ void App::handle_shell_click() {
 // ---------------------------------------------------------------------------
 void App::render_frame(Canvas* c, float dt) {
   layout(c);
+  Settings current_settings = engine_.settings();
+  anim_clock_ += dt;
+  set_animation_context(dt, current_settings.animations, anim_clock_);
+  if (transition_ < 1.0f) {
+    transition_ = current_settings.animations
+                      ? std::min(1.0f, transition_ + dt / 0.28f)
+                      : 1.0f;
+  }
+  chrome_.mouse_down = mouse_down_;
 
   c->clear(theme_.window_bg);
 
@@ -293,11 +336,7 @@ void App::render_frame(Canvas* c, float dt) {
   else if (input.hovered(topbar_layout_.refresh_button)) chrome_.hover_top_icon = 1;
   else if (input.hovered(topbar_layout_.theme_button)) chrome_.hover_top_icon = 2;
   chrome_.hover_win = -1;
-  if (!topbar_layout_.is_mac) {
-    if (input.hovered(topbar_layout_.win_min)) chrome_.hover_win = 0;
-    else if (input.hovered(topbar_layout_.win_max)) chrome_.hover_win = 1;
-    else if (input.hovered(topbar_layout_.win_close)) chrome_.hover_win = 2;
-  }
+  chrome_.search_hover = input.hovered(topbar_layout_.search);
 
   // --- Sidebar ---
   sidebar_layout_ = draw_sidebar(c, fonts_, theme_, sidebar_rect_, chrome_, engine_.update_count(),
@@ -309,7 +348,7 @@ void App::render_frame(Canvas* c, float dt) {
   switch (chrome_.active) {
     case Screen::Updates:
       title = "Updates";
-      subtitle = "Keep your software fresh, secure and current";
+      subtitle = "Known updates, checked against official sources";
       break;
     case Screen::Installed:
       title = "Installed";
@@ -317,7 +356,7 @@ void App::render_frame(Canvas* c, float dt) {
       break;
     case Screen::History:
       title = "History";
-      subtitle = "A record of every update NewLeaf installed";
+      subtitle = "Downloads opened, failures, and completed checks";
       show_search = false;
       break;
     case Screen::Settings:
@@ -327,7 +366,6 @@ void App::render_frame(Canvas* c, float dt) {
       break;
   }
   topbar_layout_ = draw_top_bar(c, fonts_, theme_, topbar_rect_, chrome_, title, subtitle, show_search);
-  draw_window_controls(c, input);
 
   // Shell-level hits that don't depend on the view.
   if (input.clicked) handle_shell_click();
@@ -335,7 +373,7 @@ void App::render_frame(Canvas* c, float dt) {
   // --- Content ---
   // The active view draws and reports actions; it also reads hover/click from
   // the same pointer state so what you see is exactly what you can click.
-  AppSnapshot snap = engine_.snapshot_copy();
+  AppSnapshot snap = engine_.snapshot();
   ViewResult result;
   if (chrome_.active == Screen::Updates) {
     result = draw_updates_view(c, fonts_, theme_, content_rect_, snap, updates_state_, chrome_.search_text, dt,
@@ -346,34 +384,44 @@ void App::render_frame(Canvas* c, float dt) {
   } else if (chrome_.active == Screen::History) {
     result = draw_history_view(c, fonts_, theme_, content_rect_, snap, history_state_, input);
   } else {
-    Settings& settings = engine_.mutable_settings();
+    Settings settings = engine_.settings();
     Settings before = settings;
     ThemeMode before_mode = theme_mode_;
     result = draw_settings_view(c, fonts_, theme_, content_rect_, settings, theme_mode_, settings_state_, snap,
                                 input);
     settings.theme_mode = int(theme_mode_);
-    if (memcmp(&before, &settings, sizeof(Settings)) != 0 || before_mode != theme_mode_) {
-      if (live_) engine_.save_state();
+    if (settings != before || before_mode != theme_mode_) {
+      if (settings.launch_at_login != before.launch_at_login &&
+          !platform::set_launch_at_login(settings.launch_at_login)) {
+        settings.launch_at_login = before.launch_at_login;
+        show_toast("Could not change launch at login on this system");
+      }
+      engine_.commit_settings(settings);
       apply_theme();
     }
+  }
+
+  if (transition_ < 1.0f) {
+    float e = ease::out_cubic(transition_);
+    Color veil = theme_.window_bg.with_alpha(1.0f - e);
+    c->fill_rect(content_rect_, veil);
   }
 
   // Apply view actions.
   switch (result.action) {
     case ViewAction::UpdateAll:
       engine_.update_all();
-      toast_text_ = "Updating all apps\u2026";
-      toast_timer_ = 3.0f;
+      show_toast("Opening official download pages\u2026", 3.0f);
       break;
     case ViewAction::Scan:
-      engine_.check_all();
+      engine_.scan(true);
+      show_toast("Scanning for updates\u2026");
       break;
     case ViewAction::UpdateApp: {
       std::string name = result.app_id;
       for (const auto& a : snap.apps) if (a.id == result.app_id) name = a.name;
       engine_.update_app(result.app_id);
-      toast_text_ = "Updating " + name + "\u2026";
-      toast_timer_ = 2.5f;
+      show_toast("Opening the official download for " + name + "\u2026");
       break;
     }
     case ViewAction::IgnoreToggle: {
@@ -384,8 +432,23 @@ void App::render_frame(Canvas* c, float dt) {
     }
     case ViewAction::ClearHistory:
       engine_.clear_history();
-      toast_text_ = "History cleared";
-      toast_timer_ = 2.0f;
+      show_toast("History cleared", 2.0f);
+      break;
+    case ViewAction::OpenApp: {
+      for (const auto& a : snap.apps) {
+        if (a.id != result.app_id) continue;
+        if (a.install_path.empty() || !platform::open_path(a.install_path))
+          show_toast("Install location is not available for " + a.name);
+        break;
+      }
+      break;
+    }
+    case ViewAction::OpenReleaseNotes:
+      if (!platform::open_url("https://github.com/Makerxm800/NewLeaf/releases"))
+        show_toast("Could not open release notes");
+      break;
+    case ViewAction::Navigate:
+      navigate(result.navigate_to);
       break;
     default:
       break;
@@ -401,45 +464,18 @@ void App::render_frame(Canvas* c, float dt) {
 void App::draw_toast(Canvas* c, float dt) {
   (void)dt;
   if (toast_timer_ <= 0.0f || toast_text_.empty()) return;
-  float alpha = clampf(toast_timer_ / 0.4f, 0.0f, 1.0f);
+  float elapsed = toast_total_ > 0 ? toast_total_ - toast_timer_ : 1.0f;
+  float in = clampf(elapsed / 0.25f, 0.0f, 1.0f);
+  float out = clampf(toast_timer_ / 0.35f, 0.0f, 1.0f);
+  float alpha = std::min(ease::out_cubic(in), out);
   float tw = c->text_width(fonts_.pick(FontWeight::Medium), toast_text_, FontWeight::Medium, type::label);
-  Rect box(logical_w_ * 0.5f - (tw + 40) * 0.5f, logical_h_ - 68, tw + 40, 40);
+  Rect box(logical_w_ * 0.5f - (tw + 40) * 0.5f, logical_h_ - 68 + (1.0f - alpha) * 10.0f, tw + 40, 40);
   c->drop_shadow(box, Corners(12), Color::rgba(0x000000, uint8_t(0x40 * alpha)), 0.0f, 16.0f, 0.0f, 6.0f);
   c->fill_round_rect(box, 12, theme_.dark ? Color::rgba(0x1F2D25, uint8_t(0xF0 * alpha))
                                           : Color::rgba(0x16241A, uint8_t(0xF0 * alpha)));
   c->draw_text_centered(fonts_.pick(FontWeight::Medium), toast_text_, box,
                         Color::rgba(0xFFFFFF, uint8_t(0xEC * alpha)), FontWeight::Medium, type::label,
                         TextAlign::Center);
-}
-
-void App::draw_window_controls(Canvas* c, InputState& input) {
-  if (topbar_layout_.is_mac || topbar_layout_.win_min.w <= 0) return;
-  struct Btn { Rect r; int id; };
-  Btn btns[3] = {{topbar_layout_.win_min, 0}, {topbar_layout_.win_max, 1}, {topbar_layout_.win_close, 2}};
-  for (const auto& b : btns) {
-    bool hov = input.hovered(b.r);
-    if (hov) {
-      Color bg = b.id == 2 ? Color::rgb(0xE5484D) : theme_.surface_hover;
-      c->fill_rect(b.r, bg);
-    }
-    Color fg = (b.id == 2 && hov) ? Color::rgb(0xFFFFFF) : theme_.text_secondary;
-    float cx = b.r.cx(), cy = b.r.cy();
-    if (b.id == 0) {
-      c->fill_rect(Rect(cx - 5, cy - 0.5f, 10, 1.4f), fg);
-    } else if (b.id == 1) {
-      bool maxed = (SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED) != 0;
-      if (maxed) {
-        // Restore glyph: two offset squares.
-        c->stroke_round_rect(Rect(cx - 4.5f, cy - 4.5f, 9, 9), 1.5f, 1.2f, fg);
-        c->fill_rect(Rect(cx - 2.5f, cy - 6.5f, 7, 1.2f), fg);
-      } else {
-        c->stroke_round_rect(Rect(cx - 5, cy - 5, 10, 10), 1.5f, 1.2f, fg);
-      }
-    } else {
-      c->draw_line(Vec2(cx - 4.5f, cy - 4.5f), Vec2(cx + 4.5f, cy + 4.5f), 1.4f, fg);
-      c->draw_line(Vec2(cx + 4.5f, cy - 4.5f), Vec2(cx - 4.5f, cy + 4.5f), 1.4f, fg);
-    }
-  }
 }
 
 } // namespace nl
