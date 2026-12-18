@@ -144,8 +144,10 @@ target_compile_definitions(NewLeaf PRIVATE NL_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   # We use a plain main(); point the Windows subsystem entry at the CRT's
   # console-less startup so no WinMain is required.
-  target_compile_definitions(NewLeaf PRIVATE SDL_MAIN_HANDLED)
-  if(MSVC)
+  # _WIN32_WINNT: WinHTTP's WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY needs 0x0603;
+  # MinGW headers default to an older target and guard it out.
+  target_compile_definitions(NewLeaf PRIVATE SDL_MAIN_HANDLED WINVER=0x0603 _WIN32_WINNT=0x0603)
+  if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     target_link_options(NewLeaf PRIVATE /ENTRY:mainCRTStartup)
   else()
     # GUI subsystem: no console window. We keep our own main(), so point the
@@ -165,7 +167,7 @@ target_link_libraries(NewLeaf PRIVATE SDL2::SDL2-static)
 if(WIN32)
   # Networking + shell integration for the update engine.
   target_link_libraries(NewLeaf PRIVATE winhttp shell32 advapi32 ole32)
-  if(MINGW OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  if(MINGW)
     target_link_libraries(NewLeaf PRIVATE mingw32)
   endif()
 endif()
@@ -229,6 +231,10 @@ if(NL_BUILD_HARNESS)
   target_include_directories(newleaf_harness PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
   target_compile_definitions(newleaf_harness PRIVATE NL_VERSION="${PROJECT_VERSION}")
   target_link_libraries(newleaf_harness PRIVATE SDL2::SDL2-static)
+  if(WIN32)
+    target_compile_definitions(newleaf_harness PRIVATE WINVER=0x0603 _WIN32_WINNT=0x0603)
+    target_link_libraries(newleaf_harness PRIVATE winhttp shell32 advapi32 ole32)
+  endif()
 endif()
 
 # App icon generator (run manually or in CI): renders assets/icon-1024.png with
@@ -254,7 +260,8 @@ if(NL_BUILD_TESTS)
   # The test only exercises the local update UI; link WinHTTP on Windows like
   # the app does (Platform.cpp calls it when self-updating).
   if(WIN32)
-    target_link_libraries(nl_ui_test PRIVATE winhttp ws2_32)
+    target_compile_definitions(nl_ui_test PRIVATE WINVER=0x0603 _WIN32_WINNT=0x0603)
+    target_link_libraries(nl_ui_test PRIVATE winhttp shell32 advapi32 ole32)
   endif()
   enable_testing()
   add_test(NAME ui_interaction COMMAND nl_ui_test)
