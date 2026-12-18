@@ -19,6 +19,7 @@
 #include <shellapi.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <pwd.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
