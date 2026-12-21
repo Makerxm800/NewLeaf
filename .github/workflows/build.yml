@@ -57,7 +57,11 @@ jobs:
 
   macos:
     name: macOS (universal)
-    runs-on: macos-latest
+    # Runner pool: macos-latest queues for 15+ minutes on arm64 runners
+    # (GitHub capacity constraint). macos-13 (Intel) takes jobs off the queue
+    # quickly; the universal build (CMAKE_OSX_ARCHITECTURES=arm64;x86_64) is
+    # runner-independent, so the .app artifact is unchanged.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v7
       - name: Configure
