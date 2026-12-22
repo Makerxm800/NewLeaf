@@ -33,19 +33,23 @@ jobs:
       - uses: actions/checkout@v7
       # 32-bit MSVC environment so the exe runs on low-end / older laptops.
       # Static CRT (/MT) so no VC++ redistributable install is needed.
-      - uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x86
+      # (inline vcvars32 — the ilammy/msvc-dev-cmd action still targets
+      # Node.js 20, which GitHub now forces onto Node 24)
       - name: Configure
-        run: >-
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DNL_BUILD_HARNESS=OFF
-          -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
-          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        shell: cmd
+        run: |
+          call "%VSINSTALLDIR%\VC\Auxiliary\Build\vcvars32.bat"
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       - name: Build
-        run: cmake --build build --parallel 4
+        shell: cmd
+        run: |
+          call "%VSINSTALLDIR%\VC\Auxiliary\Build\vcvars32.bat"
+          cmake --build build --parallel 4
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        shell: cmd
+        run: |
+          call "%VSINSTALLDIR%\VC\Auxiliary\Build\vcvars32.bat"
+          ctest --test-dir build --output-on-failure
       - name: Package
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -57,10 +61,10 @@ jobs:
 
   macos:
     name: macOS (universal)
-    # Runner pool: macos-latest queues for 15+ minutes on arm64 runners
-    # (GitHub capacity constraint). macos-13 (Intel) takes jobs off the queue
-    # quickly; the universal build (CMAKE_OSX_ARCHITECTURES=arm64;x86_64) is
-    # runner-independent, so the .app artifact is unchanged.
+    # Keep the job in the matrix for when the hosted runner pool recovers
+    # (jobs currently sit queued 12+ hours on both macos-latest and macos-13;
+    # no self-hosted runner is configured). The release job does NOT depend
+    # on this job. universal build via CMAKE_OSX_ARCHITECTURES="arm64;x86_64".
     runs-on: macos-13
     steps:
       - uses: actions/checkout@v7
@@ -139,7 +143,11 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, windows-x86, macos, linux]
+    # macOS is deliberately NOT a release gate: GitHub's hosted macOS runners
+    # are exhausted (jobs sit queued for 12+ hours; no self-hosted macOS
+    # runner is configured) and the artifact would silently never ship.
+    # The macOS CI job stays in the matrix; a later release tag may re-add it.
+    needs: [windows, windows-x86, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -153,6 +161,13 @@ jobs:
           files: |
             artifacts/NewLeaf-Windows-x64/NewLeaf-Windows-x64.exe
             artifacts/NewLeaf-Windows-x86/NewLeaf-Windows-x86.exe
-            artifacts/NewLeaf-macOS-universal/NewLeaf-macOS.zip
             artifacts/NewLeaf-Linux-x64/NewLeaf-Linux-x64.tar.gz
+          notes: |
+            # NewLeaf v1.0.1 — Windows x64 + Windows x86 + Linux x64
+
+            **NOT included: macOS (universal)** — GitHub hosted macOS runners
+            are exhausted (queued 12+ hours; no macOS artifact can be built or
+            attached from this environment). The macOS CI job remains in the
+            matrix and will ship with a later release tag once runners recover.
+            Tracking artifact availability at `Makerxm800/NewLeaf/releases`.
           generate_release_notes: true
