@@ -7,16 +7,40 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     name: Windows (x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      # Static CRT (/MT): the v1.0.0 x64 exe used the DLL CRT and would not
+      # start on machines without the VC++ redistributable. CMakeLists now
+      # defaults MSVC to the static runtime; pass it explicitly too so the
+      # intent is visible and cannot regress silently.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
       - name: Configure
-        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF
+        run: >-
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DNL_BUILD_HARNESS=OFF
+          -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       - name: Build
         run: cmake --build build --parallel 4
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: Verify no VC++ runtime DLL dependency
+        shell: pwsh
+        run: |
+          $deps = & dumpbin /dependents build\NewLeaf.exe | Out-String
+          Write-Host $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') {
+            throw 'NewLeaf.exe depends on the VC++ runtime DLLs; static CRT regressed'
+          }
       - name: Package
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -46,6 +70,14 @@ jobs:
         run: cmake --build build --parallel 4
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Verify no VC++ runtime DLL dependency
+        shell: pwsh
+        run: |
+          $deps = & dumpbin /dependents build\NewLeaf.exe | Out-String
+          Write-Host $deps
+          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') {
+            throw 'NewLeaf.exe depends on the VC++ runtime DLLs; static CRT regressed'
+          }
       - name: Package
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -91,7 +123,7 @@ jobs:
           sudo apt-get install -y cmake build-essential libx11-dev libxext-dev \
             libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF -DSDL_WAYLAND=OFF
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test
@@ -119,7 +151,7 @@ jobs:
             libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
       - name: Build and test
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSDL_WAYLAND=OFF
           cmake --build build --parallel 4
           ctest --test-dir build --output-on-failure
       - name: Render
@@ -146,9 +178,24 @@ jobs:
       - name: Publish
         uses: softprops/action-gh-release@v3
         with:
+          name: NewLeaf ${{ github.ref_name }}
+          fail_on_unmatched_files: true
           files: |
             artifacts/NewLeaf-Windows-x64/NewLeaf-Windows-x64.exe
             artifacts/NewLeaf-Windows-x86/NewLeaf-Windows-x86.exe
             artifacts/NewLeaf-macOS-universal/NewLeaf-macOS.zip
             artifacts/NewLeaf-Linux-x64/NewLeaf-Linux-x64.tar.gz
-          generate_release_notes: true
+          # Never auto-generated notes (they add @mention sections).
+          generate_release_notes: false
+          body: |
+            NewLeaf — a clean, honest software updater for Windows, macOS and Linux.
+
+            It checks Chrome, Edge and Firefox against official vendor feeds and
+            opens the real download page. No fake installs; apps without an
+            official feed show Unknown.
+
+            Downloads: Windows x64 and x86 (32-bit) executables (no installer or
+            VC++ runtime needed), macOS universal zip, Linux x64 tarball.
+
+            Builds are unsigned: Windows SmartScreen may warn on first run
+            (More info, then Run anyway); on macOS right-click, then Open.
