@@ -115,8 +115,9 @@ std::vector<std::string> split_objects(const std::string& s) {
     if (c == '"') { inStr = true; cur += c; continue; }
     if (c == '{') { if (depth++ > 0) cur += c; else cur.clear(); }
     else if (c == '}') {
+      if (depth <= 0) continue;  // corrupt file: stray '}' must not go negative
       if (--depth == 0) { cur += c; out.push_back(cur); }
-      else if (depth > 0) cur += c;
+      else cur += c;
     } else if (depth > 0) {
       cur += c;
     }
@@ -366,7 +367,23 @@ void UpdateEngine::worker_main() {
       job = jobs_.front();
       jobs_.pop_front();
     }
-    handle_job(job);
+    try {
+      handle_job(job);
+    } catch (const std::exception& e) {
+      // A bad registry entry / network reply / corrupt state must not kill
+      // the worker (or the app): report and keep serving later jobs.
+      NL_LOGW("Update job failed: %s", e.what());
+      Event ev;
+      ev.kind = Event::ScanDone;
+      ev.text = "Check failed — NewLeaf is still running";
+      post(ev);
+    } catch (...) {
+      NL_LOGW("Update job failed with an unknown error");
+      Event ev;
+      ev.kind = Event::ScanDone;
+      ev.text = "Check failed — NewLeaf is still running";
+      post(ev);
+    }
     busy_.store(false);
   }
 }
@@ -535,6 +552,12 @@ void UpdateEngine::load_state() {
   if (loaded_) return;
   loaded_ = true;
   if (!persistence_enabled_) return;
+  try { load_state_inner(); } catch (...) {
+    NL_LOGW("Saved state could not be loaded; using defaults");
+  }
+}
+
+void UpdateEngine::load_state_inner() {
   std::string dir = platform::config_dir();
 
   Settings loaded;
@@ -561,7 +584,7 @@ void UpdateEngine::load_state() {
   if (platform::read_file(dir + kIgnoreFile, &ignoreJson)) {
     for (auto& obj : split_objects(ignoreJson)) {
       std::string id = extract_string(obj, "id");
-      if (!id.empty()) ignored.insert(id);
+      if (!id.empty() && ignored.size() < 10000) ignored.insert(id);
     }
   }
 
@@ -577,7 +600,7 @@ void UpdateEngine::load_state() {
       h.to_version = extract_string(obj, "to");
       h.success = extract_bool(obj, "success", true);
       h.note = extract_string(obj, "note");
-      if (!h.app_name.empty()) history.push_back(h);
+      if (!h.app_name.empty() && history.size() < 500) history.push_back(h);
     }
   }
 
@@ -590,6 +613,12 @@ void UpdateEngine::load_state() {
 
 void UpdateEngine::save_state() {
   if (!persistence_enabled_) return;
+  try { save_state_inner(); } catch (...) {
+    NL_LOGW("State could not be saved");
+  }
+}
+
+void UpdateEngine::save_state_inner() {
   Settings settings;
   AppSnapshot snap;
   std::set<std::string> ignored;

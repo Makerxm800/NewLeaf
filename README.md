@@ -35,8 +35,9 @@ pretends an update was installed when it wasn't.
 - 🌗 **Light, dark and system themes**, accent colours and optional animations.
 - 🖥️ **Crisp on every display** — the whole UI is a software-rendered,
   DPI-aware vector canvas, so it scales cleanly from 100% to 200% and beyond.
-- 📦 **Zero runtime dependencies** — fonts are embedded, SDL is linked
-  statically, and each platform ships a single self-contained binary.
+- 📦 **No runtime to install on Windows/macOS** — fonts are embedded, SDL
+  and the C/C++ runtime are linked statically, and each platform ships a
+  single self-contained binary. (Linux uses your distro's X11/glibc.)
 
 ## Screens
 
@@ -52,8 +53,14 @@ search and quick actions.
 ### Windows 10/11 (64-bit and 32-bit)
 1. Download `NewLeaf-Windows-x64.exe` from the Releases page — or
    `NewLeaf-Windows-x86.exe` (32-bit) for older / low-end laptops.
-2. Run it — no installer or runtime needed.
-3. Pin it to Start or the taskbar if you like.
+2. Run it — no installer and no VC++ runtime needed (statically linked
+   since v1.0.1; the v1.0.0 x64 build wrongly needed the VC++ runtime).
+3. Builds are unsigned, so Windows SmartScreen may warn the first time:
+   **More info → Run anyway**.
+4. Pin it to Start or the taskbar if you like.
+
+If NewLeaf ever fails to start, it now shows the reason in a dialog and
+saves it to `newleaf.log` in `%APPDATA%\NewLeaf`.
 
 ### macOS 11+ (Apple Silicon & Intel)
 1. Download `NewLeaf-macOS.zip` from Releases (universal build).

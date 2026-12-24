@@ -1,6 +1,22 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(NewLeaf VERSION 1.0.0 LANGUAGES C CXX)
+# CMP0091: CMAKE_MSVC_RUNTIME_LIBRARY selects the CRT per target. It must be
+# NEW before project()/targets or MSVC silently falls back to the DLL CRT.
+if(POLICY CMP0091)
+  cmake_policy(SET CMP0091 NEW)
+endif()
+
+project(NewLeaf VERSION 1.0.1 LANGUAGES C CXX)
+
+# Ship a single self-contained exe on Windows: link the MSVC runtime
+# statically (/MT, /MTd for Debug) into NewLeaf, the vendored SDL2 and the
+# test/harness tools. The v1.0.0 x64 build used the DLL CRT, so it refused
+# to start ("VCRUNTIME140.dll was not found") on machines without the VC++
+# redistributable. This variable is read when each target is created, so it
+# is set before add_subdirectory(third_party/sdl2) below.
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -155,8 +171,10 @@ if(WIN32)
     target_link_options(NewLeaf PRIVATE /ENTRY:mainCRTStartup /MANIFEST:NO)
   else()
     # GUI subsystem: no console window. We keep our own main(), so point the
-    # entry point at the CRT startup that calls it.
-    target_link_options(NewLeaf PRIVATE -Wl,--subsystem,windows -Wl,--entry,mainCRTStartup)
+    # entry point at the CRT startup that calls it. Static libgcc/libstdc++
+    # so MinGW/Zig builds don't need libgcc_s_*/libstdc++-6 DLLs at startup.
+    target_link_options(NewLeaf PRIVATE -Wl,--subsystem,windows -Wl,--entry,mainCRTStartup
+                        -static-libgcc -static-libstdc++)
   endif()
 endif()
 

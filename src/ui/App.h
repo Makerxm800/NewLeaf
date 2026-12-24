@@ -29,6 +29,9 @@ class App {
   ~App();
 
   bool init();
+  // Human-readable reason init() returned false (shown to the user, since a
+  // GUI-subsystem app has no console for the log line to land in).
+  const std::string& last_error() const { return last_error_; }
   // Live apps should not write to user config dirs when run headless.
   void set_live(bool live) { live_ = live; }
   void run();
@@ -66,6 +69,8 @@ class App {
   void show_toast(const std::string& text, float seconds = 2.5f);
   void draw_toast(Canvas* c, float dt);
 
+  std::string last_error_;
+  bool sdl_initialized_ = false;
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
   SDL_Texture* texture_ = nullptr;

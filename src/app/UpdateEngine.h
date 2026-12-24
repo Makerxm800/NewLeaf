@@ -78,6 +78,8 @@ class UpdateEngine {
   };
 
   void post(const Event& e);
+  void load_state_inner();
+  void save_state_inner();
   void worker_main();
   void handle_job(const Job& job);
   void refresh_app(InstalledApp& app) const;

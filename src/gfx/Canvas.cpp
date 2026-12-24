@@ -29,21 +29,37 @@ Canvas::Canvas() { clip_ = Rect(0, 0, 0, 0); }
 Canvas::~Canvas() { std::free(px_); }
 
 void Canvas::resize(int width, int height) {
-  if (width == w_ && height == h_) return;
+  // A minimized/zero-size window (or a renderer reporting 0x0) must never
+  // allocate a bogus buffer or crash in memset/clear.
+  if (width <= 0 || height <= 0) {
+    std::free(px_);
+    px_ = nullptr;
+    w_ = h_ = stride_ = 0;
+    clip_ = Rect(0, 0, 0, 0);
+    clip_stack_.clear();
+    return;
+  }
+  if (width == w_ && height == h_ && px_) return;
+  size_t bytes = size_t(width) * size_t(height) * sizeof(uint32_t);
+  uint32_t* next = static_cast<uint32_t*>(std::malloc(bytes));
+  if (!next) {  // out of memory: keep the old buffer rather than crashing
+    return;
+  }
+  std::memset(next, 0, bytes);
+  std::free(px_);
+  px_ = next;
   w_ = width;
   h_ = height;
   stride_ = width;
-  std::free(px_);
-  px_ = static_cast<uint32_t*>(std::malloc(size_t(width) * size_t(height) * sizeof(uint32_t)));
-  std::memset(px_, 0, size_t(width) * size_t(height) * sizeof(uint32_t));
   clip_ = Rect(0, 0, float(w_), float(h_));
   clip_stack_.clear();
 }
 
 void Canvas::clear(Color c) {
+  if (!px_ || w_ <= 0 || h_ <= 0) return;
   uint32_t p = pack_color(c);
-  int total = w_ * h_;
-  for (int i = 0; i < total; ++i) px_[i] = p;
+  size_t total = size_t(w_) * size_t(h_);
+  for (size_t i = 0; i < total; ++i) px_[i] = p;
 }
 
 void Canvas::push_clip(const Rect& r) {

@@ -37,17 +37,36 @@ namespace platform {
 
 namespace {
 
-void mkdirs(const std::string& path) {
 #if defined(_WIN32)
-  // Create each component.
-  std::string cur;
-  for (size_t i = 0; i < path.size(); ++i) {
-    cur += path[i];
-    if (path[i] == '\\' || path[i] == '/') {
-      if (cur.size() > 1) CreateDirectoryA(cur.c_str(), nullptr);
-    }
-  }
-  CreateDirectoryA(path.c_str(), nullptr);
+// All internal paths are UTF-8 std::string; every Windows API call goes
+// through the wide (W) variant so usernames/paths with non-ANSI characters
+// work. v1.0.0 used the ANSI (A) APIs, which fail or mangle such paths.
+std::wstring widen(const std::string& s) {
+  if (s.empty()) return {};
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring w(size_t(n), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n) != n) return {};
+  return w;
+}
+std::string narrow(const std::wstring& w) {
+  if (w.empty()) return {};
+  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out(size_t(n), '\0');
+  if (WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), out.data(), n, nullptr, nullptr) != n)
+    return {};
+  return out;
+}
+#endif
+
+void mkdirs(const std::string& path) {
+  if (path.empty()) return;
+#if defined(_WIN32)
+  std::string win_path = path;
+  for (auto& c : win_path) if (c == '/') c = '\\';
+  // Creates every missing component; ERROR_ALREADY_EXISTS is fine.
+  SHCreateDirectoryExW(nullptr, widen(win_path).c_str(), nullptr);
 #else
   std::string cur;
   for (size_t i = 0; i < path.size(); ++i) {
@@ -143,28 +162,22 @@ std::string glyph_for(const std::string& name) {
 }
 
 #if defined(_WIN32)
-std::wstring widen(const std::string& s) {
-  int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
-  return w;
-}
-std::string narrow(const std::wstring& w) {
-  if (w.empty()) return {};
-  int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
-  std::string s(n, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
-  return s;
-}
 
 // Read a REG_SZ value from an open key.
 bool read_reg_string(HKEY key, const wchar_t* name, std::string* out) {
-  wchar_t buf[1024];
-  DWORD size = sizeof(buf);
+  wchar_t buf[1024] = {0};
+  DWORD size = sizeof(buf) - sizeof(wchar_t);  // always leave room for NUL
   DWORD type = 0;
   LONG r = RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<LPBYTE>(buf), &size);
   if (r != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) return false;
-  *out = narrow(buf);
+  buf[1023] = L'\0';
+  std::wstring value(buf);
+  if (type == REG_EXPAND_SZ) {
+    wchar_t expanded[2048] = {0};
+    DWORD n = ExpandEnvironmentStringsW(value.c_str(), expanded, 2048);
+    if (n > 0 && n <= 2048) value = expanded;
+  }
+  *out = narrow(value);
   return true;
 }
 
@@ -539,9 +552,9 @@ std::string config_dir() {
     return override_dir;
   }
 #if defined(_WIN32)
-  char buf[MAX_PATH];
-  if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, buf))) {
-    std::string p = std::string(buf) + "\\NewLeaf";
+  wchar_t buf[MAX_PATH] = {0};
+  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, buf))) {
+    std::string p = narrow(buf) + "\\NewLeaf";
     mkdirs(p);
     return p;
   }
@@ -564,9 +577,9 @@ std::string data_dir() {
     return p;
   }
 #if defined(_WIN32)
-  char buf[MAX_PATH];
-  if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, buf))) {
-    std::string p = std::string(buf) + "\\NewLeaf\\data";
+  wchar_t buf[MAX_PATH] = {0};
+  if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, buf))) {
+    std::string p = narrow(buf) + "\\NewLeaf\\data";
     mkdirs(p);
     return p;
   }
@@ -584,7 +597,7 @@ std::string data_dir() {
 
 bool file_exists(const std::string& path) {
 #if defined(_WIN32)
-  DWORD a = GetFileAttributesA(path.c_str());
+  DWORD a = GetFileAttributesW(widen(path).c_str());
   return a != INVALID_FILE_ATTRIBUTES;
 #else
   struct stat st;
@@ -593,17 +606,56 @@ bool file_exists(const std::string& path) {
 }
 
 bool read_file(const std::string& path, std::string* out) {
-  std::ifstream f(path, std::ios::binary);
+  if (!out) return false;
+  out->clear();
+#if defined(_WIN32)
+  HANDLE h = CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size{};
+  if (!GetFileSizeEx(h, &size) || size.QuadPart < 0 || size.QuadPart > 64 * 1024 * 1024) {
+    CloseHandle(h);
+    return false;  // refuse absurd/corrupt state files instead of OOM
+  }
+  out->resize(size_t(size.QuadPart));
+  DWORD read = 0;
+  bool ok = out->empty() ||
+            (ReadFile(h, out->data(), DWORD(out->size()), &read, nullptr) &&
+             read == out->size());
+  CloseHandle(h);
+  if (!ok) out->clear();
+  return ok;
+#else
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
   if (!f) return false;
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  *out = ss.str();
+  std::streamoff size = f.tellg();
+  if (size < 0 || size > 64 * 1024 * 1024) return false;
+  f.seekg(0);
+  out->resize(size_t(size));
+  if (size > 0 && !f.read(out->data(), size)) { out->clear(); return false; }
   return true;
+#endif
 }
 
 bool write_file(const std::string& path, const std::string& contents) {
   // Write-then-rename so a crash cannot leave a half-written settings file.
   std::string tmp = path + ".tmp";
+#if defined(_WIN32)
+  {
+    HANDLE h = CreateFileW(widen(tmp).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    bool ok = contents.empty() ||
+              (WriteFile(h, contents.data(), DWORD(contents.size()), &written, nullptr) &&
+               written == contents.size());
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) return false;
+  }
+  return MoveFileExW(widen(tmp).c_str(), widen(path).c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
@@ -611,9 +663,6 @@ bool write_file(const std::string& path, const std::string& contents) {
     f.flush();
     if (!f) return false;
   }
-#if defined(_WIN32)
-  return MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
   return std::rename(tmp.c_str(), path.c_str()) == 0;
 #endif
 }
@@ -621,13 +670,14 @@ bool write_file(const std::string& path, const std::string& contents) {
 bool launch_installer(const std::string& path) {
   if (path.empty() || !file_exists(path)) return false;
 #if defined(_WIN32)
-  SHELLEXECUTEINFOA sei = {};
+  std::wstring wpath = widen(path);
+  SHELLEXECUTEINFOW sei = {};
   sei.cbSize = sizeof(sei);
   sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-  sei.lpVerb = "open";
-  sei.lpFile = path.c_str();
+  sei.lpVerb = L"open";
+  sei.lpFile = wpath.c_str();
   sei.nShow = SW_SHOWNORMAL;
-  bool ok = ShellExecuteExA(&sei) != 0;
+  bool ok = ShellExecuteExW(&sei) != 0;
   if (sei.hProcess) CloseHandle(sei.hProcess);
   return ok;
 #elif defined(__APPLE__)
@@ -645,7 +695,8 @@ bool open_url(const std::string& url) {
   // Only web URLs may leave the app; never file:, shell schemes, or raw paths.
   if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) return false;
 #if defined(_WIN32)
-  return ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > (HINSTANCE)32;
+  return ShellExecuteW(nullptr, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL) >
+         (HINSTANCE)32;
 #elif defined(__APPLE__)
   std::string cmd = "open " + shell_quote(url) + " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
@@ -682,9 +733,11 @@ bool notify(const std::string& title, const std::string& body) {
 
 std::string executable_path() {
 #if defined(_WIN32)
-  char buf[MAX_PATH] = {0};
-  DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-  return n ? std::string(buf, n) : std::string();
+  std::wstring buf(32768, L'\0');
+  DWORD n = GetModuleFileNameW(nullptr, buf.data(), DWORD(buf.size()));
+  if (n == 0 || n >= buf.size()) return {};
+  buf.resize(n);
+  return narrow(buf);
 #elif defined(__APPLE__)
   char buf[4096] = {0};
   uint32_t size = sizeof(buf);
@@ -703,17 +756,17 @@ bool set_launch_at_login(bool enabled) {
   if (exe.empty()) return false;
 #if defined(_WIN32)
   HKEY key = nullptr;
-  if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
                     KEY_SET_VALUE, &key) != ERROR_SUCCESS)
     return false;
   LONG result;
   if (enabled) {
-    std::string quoted = "\"" + exe + "\"";
-    result = RegSetValueExA(key, "NewLeaf", 0, REG_SZ,
+    std::wstring quoted = L"\"" + widen(exe) + L"\"";
+    result = RegSetValueExW(key, L"NewLeaf", 0, REG_SZ,
                             reinterpret_cast<const BYTE*>(quoted.c_str()),
-                            DWORD(quoted.size() + 1));
+                            DWORD((quoted.size() + 1) * sizeof(wchar_t)));
   } else {
-    result = RegDeleteValueA(key, "NewLeaf");
+    result = RegDeleteValueW(key, L"NewLeaf");
     if (result == ERROR_FILE_NOT_FOUND) result = ERROR_SUCCESS;
   }
   RegCloseKey(key);
@@ -801,7 +854,7 @@ int cpu_count() {
 std::string machine_id() {
 #if defined(_WIN32)
   DWORD serial = 0;
-  if (GetVolumeInformationA("C:\\", nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) {
+  if (GetVolumeInformationW(L"C:\\", nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%08x", unsigned(serial));
     return buf;

@@ -851,7 +851,8 @@ ViewResult draw_settings_view(Canvas* c, const UiFonts& fonts, const Theme& t, c
     c->draw_text_centered(fonts.pick(FontWeight::Bold), "NewLeaf", Rect(mark.right() + 16, card.y + 24, 240, 24),
                           t.text_primary, FontWeight::Bold, type::heading, TextAlign::Left);
     c->draw_text_centered(fonts.pick(FontWeight::Regular),
-                          std::string("Version ") + NL_VERSION + "  \u00B7  " + platform::os_name() + " 64-bit",
+                          std::string("Version ") + NL_VERSION + "  \u00B7  " + platform::os_name() +
+                              (sizeof(void*) == 8 ? " 64-bit" : " 32-bit"),
                           Rect(mark.right() + 16, card.y + 50, 420, 20), t.text_tertiary,
                           FontWeight::Regular, type::caption, TextAlign::Left);
     Rect link(card.right() - 178, card.cy() - 16, 158, 32);
