@@ -27,66 +27,131 @@ App::~App() { shutdown(); }
 
 bool App::init() {
   live_ = true;
-  load_fonts();
+  last_error_.clear();
+  auto fail = [this](const std::string& what) {
+    const char* sdl_err = SDL_GetError();
+    last_error_ = what;
+    if (sdl_err && *sdl_err) last_error_ += std::string(": ") + sdl_err;
+    NL_LOGE("%s", last_error_.c_str());
+    return false;
+  };
+
+  // Embedded fonts do not need SDL; a failure here is not fatal (the UI
+  // falls back between weights), but never let it throw out of startup.
+  try {
+    load_fonts();
+  } catch (const std::exception& e) {
+    NL_LOGW("Font loading failed, continuing: %s", e.what());
+  } catch (...) {
+    NL_LOGW("Font loading failed, continuing");
+  }
+
+  // Hints must be set BEFORE SDL_Init: the DPI-awareness hint is read while
+  // the video driver starts, and setting it afterwards (as v1.0.0 did) is a
+  // no-op that can leave the window blurry/mis-scaled. The macOS hint must
+  // NOT be "1": that makes NewLeaf a background app with no Dock icon and a
+  // window the user may never see.
+  SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+  SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "0");
+  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
 
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
-    NL_LOGE("SDL_Init failed: %s", SDL_GetError());
-    return false;
+    // One retry without TIMER/events extras: a broken audio/timer subsystem
+    // should not stop a software updater from opening.
+    SDL_ClearError();
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) return fail("Could not start the display system (SDL)");
   }
+  sdl_initialized_ = true;
 
-  SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
-  SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
-
-  Uint32 flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
-  int win_w = logical_w_, win_h = logical_h_;
-  window_ = SDL_CreateWindow("NewLeaf", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, flags);
+  Uint32 flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN;
+  window_ = SDL_CreateWindow("NewLeaf", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                             logical_w_, logical_h_, flags);
   if (!window_) {
-    NL_LOGE("CreateWindow failed: %s", SDL_GetError());
-    return false;
+    // Retry plain: some drivers reject ALLOW_HIGHDPI/RESIZABLE combos.
+    SDL_ClearError();
+    window_ = SDL_CreateWindow("NewLeaf", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                               logical_w_, logical_h_, SDL_WINDOW_SHOWN);
   }
-
-  // Set a sensible minimum size.
+  if (!window_) return fail("Could not create the NewLeaf window");
   SDL_SetWindowMinimumSize(window_, 900, 620);
+  SDL_ShowWindow(window_);
+  SDL_RaiseWindow(window_);
 
-  renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-  if (!renderer_) renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
-  if (!renderer_) {
-    NL_LOGE("CreateRenderer failed: %s", SDL_GetError());
-    return false;
+  // Renderer fallbacks, best first. The framebuffer is software-rendered by
+  // us either way, so a software SDL renderer is fully correct — it must be
+  // reached on machines with broken/old GPU drivers instead of exiting.
+  const Uint32 renderer_attempts[] = {
+      SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
+      SDL_RENDERER_ACCELERATED,
+      SDL_RENDERER_SOFTWARE,
+      0,
+  };
+  for (Uint32 attempt : renderer_attempts) {
+    SDL_ClearError();
+    renderer_ = SDL_CreateRenderer(window_, -1, attempt);
+    if (renderer_) break;
   }
+  if (!renderer_) return fail("Could not create a renderer for the NewLeaf window");
 
-  // Determine DPI scale.
   int draw_w = 0, draw_h = 0;
   SDL_GetRendererOutputSize(renderer_, &draw_w, &draw_h);
-  int win_w2 = 0, win_h2 = 0;
-  SDL_GetWindowSize(window_, &win_w2, &win_h2);
-  scale_ = (win_w2 > 0) ? float(draw_w) / float(win_w2) : 1.0f;
-  if (scale_ < 1.0f) scale_ = 1.0f;
+  int win_w = 0, win_h = 0;
+  SDL_GetWindowSize(window_, &win_w, &win_h);
+  // A 0x0 report (minimized at launch, odd driver) used to make texture
+  // creation fail and the app exit silently. Fall back to logical size;
+  // run() recreates the texture when a real size arrives.
+  if (draw_w <= 0) draw_w = win_w > 0 ? win_w : logical_w_;
+  if (draw_h <= 0) draw_h = win_h > 0 ? win_h : logical_h_;
+  scale_ = (win_w > 0) ? float(draw_w) / float(win_w) : 1.0f;
+  if (!(scale_ >= 1.0f) || scale_ > 4.0f) scale_ = 1.0f;  // also catches NaN
 
-  texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, draw_w, draw_h);
+  texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888,
+                               SDL_TEXTUREACCESS_STREAMING, draw_w, draw_h);
+  if (!texture_) {
+    // Try the other common byte order before giving up.
+    SDL_ClearError();
+    texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA8888,
+                                 SDL_TEXTUREACCESS_STREAMING, draw_w, draw_h);
+  }
+  if (!texture_) return fail("Could not create the drawing surface");
   texture_w_ = draw_w;
   texture_h_ = draw_h;
-  if (!texture_) {
-    NL_LOGE("CreateTexture failed: %s", SDL_GetError());
-    return false;
-  }
   SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE);
 
-  engine_.set_persistence_enabled(live_);
-  engine_.load_state();
+  // State/engine problems (corrupt settings, unwritable config dir, a bad
+  // registry entry, no network) must degrade, never stop the window opening.
+  try {
+    engine_.set_persistence_enabled(live_);
+    engine_.load_state();
+  } catch (const std::exception& e) {
+    NL_LOGW("Could not load saved state, starting fresh: %s", e.what());
+  } catch (...) {
+    NL_LOGW("Could not load saved state, starting fresh");
+  }
   {
     int mode = engine_.settings().theme_mode;
     theme_mode_ = ThemeMode(mode < 0 ? 0 : (mode > 2 ? 2 : mode));
   }
-  apply_theme();
+  try {
+    apply_theme();
+  } catch (...) {
+    theme_ = Theme::from_mode(theme_mode_, false);
+  }
   engine_.on_notify = [this](const std::string& title, const std::string& body) {
     show_toast(body, 3.5f);
-    if (engine_.settings().notifications) platform::notify(title, body);
+    if (engine_.settings().notifications) {
+      try { platform::notify(title, body); } catch (...) {}
+    }
   };
   SDL_StartTextInput();
-  engine_.start();
-  // Respect the auto-check setting and interval instead of scanning blindly.
-  if (engine_.auto_check_due(std::time(nullptr))) engine_.scan(true);
+  try {
+    engine_.start();
+    if (engine_.auto_check_due(std::time(nullptr))) engine_.scan(true);
+  } catch (const std::exception& e) {
+    NL_LOGW("Update engine failed to start, UI continues: %s", e.what());
+  } catch (...) {
+    NL_LOGW("Update engine failed to start, UI continues");
+  }
 
   last_time_ = double(SDL_GetTicks()) / 1000.0;
   NL_LOGI("NewLeaf started (%dx%d @ %.1fx)", draw_w, draw_h, scale_);
@@ -142,18 +207,30 @@ void App::run() {
     SDL_GetRendererOutputSize(renderer_, &dw, &dh);
     int win_w = 0, win_h = 0;
     SDL_GetWindowSize(window_, &win_w, &win_h);
-    if (win_w > 0) scale_ = std::max(1.0f, float(dw) / float(win_w));
-    if (dw != texture_w_ || dh != texture_h_) {
+    if (dw <= 0 || dh <= 0) {
+      // Minimized / not yet sized: wait for a real size instead of exiting
+      // (v1.0.0 broke out of the loop here and the app vanished).
+      SDL_Delay(16);
+      continue;
+    }
+    if (win_w > 0) scale_ = std::min(4.0f, std::max(1.0f, float(dw) / float(win_w)));
+    if (dw != texture_w_ || dh != texture_h_ || !texture_) {
       // The streaming texture is fixed-size: recreate it on resize or the
       // image stretches and the upload can write out of bounds.
       if (texture_) SDL_DestroyTexture(texture_);
       texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888,
                                    SDL_TEXTUREACCESS_STREAMING, dw, dh);
-      if (texture_) SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE);
-      texture_w_ = dw;
-      texture_h_ = dh;
+      if (texture_) {
+        SDL_SetTextureBlendMode(texture_, SDL_BLENDMODE_NONE);
+        texture_w_ = dw;
+        texture_h_ = dh;
+      }
     }
-    if (!texture_) break;
+    if (!texture_) {
+      // Transient driver failure: keep the app alive and retry next frame.
+      SDL_Delay(50);
+      continue;
+    }
     canvas_.resize(dw, dh);
     canvas_.set_scale(scale_);
     render_frame(&canvas_, dt);
@@ -164,15 +241,20 @@ void App::run() {
     SDL_RenderPresent(renderer_);
   }
 
-  engine_.save_state();
-  engine_.stop();
+  try { engine_.save_state(); } catch (...) {}
+  try { engine_.stop(); } catch (...) {}
 }
 
 void App::shutdown() {
   if (texture_) { SDL_DestroyTexture(texture_); texture_ = nullptr; }
   if (renderer_) { SDL_DestroyRenderer(renderer_); renderer_ = nullptr; }
   if (window_) { SDL_DestroyWindow(window_); window_ = nullptr; }
-  SDL_Quit();
+  // The harness/test construct App without init(); only quit SDL if we
+  // actually started it.
+  if (sdl_initialized_) {
+    SDL_Quit();
+    sdl_initialized_ = false;
+  }
 }
 
 void App::layout(const Canvas* view) {
