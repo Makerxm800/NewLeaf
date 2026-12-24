@@ -54,7 +54,7 @@ std::string find_ca_bundle() {
 // linkable but the system curl binary always exists.
 std::string curl_capture(const std::string& url, int timeout_s, int* out_status) {
   std::string ca = find_ca_bundle();
-  std::string cmd = "curl -sS -L --max-time " + std::to_string(timeout_s);
+  std::string cmd = "curl -sS -L --connect-timeout 5 --max-time " + std::to_string(timeout_s);
   if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert " + shell_quote(ca);
   cmd += " -w " + shell_quote("\n%{http_code}") + " " + shell_quote(url) + " 2>/dev/null";
   FILE* f = popen(cmd.c_str(), "r");
@@ -64,7 +64,10 @@ std::string curl_capture(const std::string& url, int timeout_s, int* out_status)
   }
   std::string out;
   char buf[4096];
-  while (std::fgets(buf, sizeof(buf), f)) out += buf;
+  while (std::fgets(buf, sizeof(buf), f)) {
+    out += buf;
+    if (out.size() > 8 * 1024 * 1024) break;  // feeds are small JSON
+  }
   int rc = pclose(f);
   if (out_status) *out_status = 0;
   if (out.empty()) {
@@ -86,9 +89,11 @@ std::string curl_capture(const std::string& url, int timeout_s, int* out_status)
 #if defined(_WIN32)
 // --- WinHTTP implementation ------------------------------------------------
 std::wstring widen(const std::string& s) {
+  if (s.empty()) return {};
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-  std::wstring w(n, L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+  if (n <= 0) return {};
+  std::wstring w(size_t(n), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n) != n) return {};
   return w;
 }
 
@@ -128,7 +133,7 @@ struct WinHttpHandles {
 bool open_request(const std::string& url, WinHttpHandles* h, int timeout_ms) {
   UrlParts parts;
   if (!parse_url(url, &parts)) return false;
-  h->session = WinHttpOpen(L"NewLeaf/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+  h->session = WinHttpOpen(L"NewLeaf/1.0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!h->session) return false;
   WinHttpSetTimeouts(h->session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
@@ -147,6 +152,7 @@ bool open_request(const std::string& url, WinHttpHandles* h, int timeout_ms) {
 
 Response get(const std::string& url, int timeout_ms) {
   Response r;
+  timeout_ms = std::max(1000, std::min(timeout_ms, 30000));
 #if defined(_WIN32)
   WinHttpHandles h;
   if (!open_request(url, &h, timeout_ms)) {
@@ -185,6 +191,7 @@ Response get(const std::string& url, int timeout_ms) {
 }
 
 bool download(const std::string& url, const std::string& dest_path, int timeout_ms) {
+  timeout_ms = std::max(1000, std::min(timeout_ms, 120000));
 #if defined(_WIN32)
   WinHttpHandles h;
   if (!open_request(url, &h, timeout_ms)) return false;
@@ -195,24 +202,27 @@ bool download(const std::string& url, const std::string& dest_path, int timeout_
   WinHttpQueryHeaders(h.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                       WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
   if (status < 200 || status >= 300) return false;
-  FILE* f = std::fopen(dest_path.c_str(), "wb");
+  FILE* f = _wfopen(widen(dest_path).c_str(), L"wb");  // Unicode-safe path
   if (!f) return false;
   DWORD avail = 0;
   bool ok = true;
+  size_t total = 0;
   do {
     avail = 0;
     if (!WinHttpQueryDataAvailable(h.request, &avail) || avail == 0) break;
     std::string chunk(avail, '\0');
     DWORD read = 0;
     if (!WinHttpReadData(h.request, chunk.data(), avail, &read) || read == 0) break;
-    std::fwrite(chunk.data(), 1, read, f);
+    total += read;
+    if (total > 512ull * 1024 * 1024) { ok = false; break; }
+    if (std::fwrite(chunk.data(), 1, read, f) != read) { ok = false; break; }
   } while (avail > 0);
-  std::fclose(f);
+  if (std::fclose(f) != 0) ok = false;
   return ok;
 #else
   int timeout_s = std::max(1, (timeout_ms + 999) / 1000);
   std::string ca = find_ca_bundle();
-  std::string cmd = "curl -sS -L -f --max-time " + std::to_string(timeout_s);
+  std::string cmd = "curl -sS -L -f --connect-timeout 5 --max-time " + std::to_string(timeout_s);
   if (!ca.empty() && ca.find("/etc/ssl") == std::string::npos) cmd += " --cacert " + shell_quote(ca);
   cmd += " -o " + shell_quote(dest_path) + " " + shell_quote(url) + " 2>/dev/null";
   return system(cmd.c_str()) == 0;
