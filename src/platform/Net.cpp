@@ -9,7 +9,9 @@
 #include <sstream>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <winhttp.h>
 #else
@@ -134,7 +136,7 @@ struct WinHttpHandles {
 bool open_request(const std::string& url, WinHttpHandles* h, int timeout_ms) {
   UrlParts parts;
   if (!parse_url(url, &parts)) return false;
-  h->session = WinHttpOpen(L"NewLeaf/1.0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+  h->session = WinHttpOpen(L"NewLeaf/1.1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!h->session) return false;
   WinHttpSetTimeouts(h->session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
