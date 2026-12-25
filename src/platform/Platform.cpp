@@ -1046,7 +1046,7 @@ NOTIFYICONDATAW tray_data() {
   nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   nid.uCallbackMessage = kTrayMsg;
   nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-  if (!nid.hIcon) nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  if (!nid.hIcon) nid.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
   wcscpy_s(nid.szTip, L"NewLeaf — software updater");
   return nid;
 }
