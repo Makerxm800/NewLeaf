@@ -69,9 +69,10 @@ ButtonResult draw_button(Canvas* c, const UiFonts& fonts, const Theme& theme, co
                          Icon icon = Icon::Leaf, bool show_icon = false, bool enabled = true,
                          float radius = radius::lg);
 
-// An icon-only round/circular button.
+// An icon-only round/circular button. tint alpha 0 = no tint
+// (a default Color() is opaque black, which made icons invisible on dark).
 ButtonResult draw_icon_button(Canvas* c, const Theme& theme, const Rect& box, Icon icon, bool hover,
-                              bool pressed, bool enabled = true, Color tint = Color());
+                              bool pressed, bool enabled = true, Color tint = Color(0, 0, 0, 0));
 
 // A card surface with a subtle border and optional shadow.
 void draw_card(Canvas* c, const Theme& theme, const Rect& box, float radius = radius::xl,

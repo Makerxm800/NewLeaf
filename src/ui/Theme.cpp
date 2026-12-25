@@ -21,8 +21,8 @@ Theme Theme::make_light() {
   t.hairline_strong = hexa(0x1E3A24, 0x2E);
 
   t.text_primary = hex(0x16241A);
-  t.text_secondary = hex(0x5A6B5E);
-  t.text_tertiary = hex(0x8B9A8E);
+  t.text_secondary = hex(0x43564A);
+  t.text_tertiary = hex(0x63766A);
   t.text_on_accent = hex(0xFFFFFF);
 
   t.accent = hex(0x22A45D);
@@ -52,39 +52,41 @@ Theme Theme::make_dark() {
   Theme t;
   t.dark = true;
 
-  t.window_bg = hex(0x101512);
-  t.sidebar_bg = hex(0x141A16);
-  t.surface = hex(0x1A211C);
-  t.surface_hover = hex(0x232C25);
-  t.surface_raised = hex(0x202822);
-  t.surface_sunken = hex(0x151B17);
-  t.hairline = hexa(0xD8F5E0, 0x14);
-  t.hairline_strong = hexa(0xD8F5E0, 0x24);
+  // Dark palette is deliberately high-contrast: Haidar could not see
+  // off-toggles/icons/badges against the old near-black surfaces.
+  t.window_bg = hex(0x0F1411);
+  t.sidebar_bg = hex(0x171E19);
+  t.surface = hex(0x1F2822);
+  t.surface_hover = hex(0x2C382F);
+  t.surface_raised = hex(0x28332B);
+  t.surface_sunken = hex(0x0C110E);
+  t.hairline = hexa(0xE2F7E8, 0x38);
+  t.hairline_strong = hexa(0xE2F7E8, 0x66);
 
-  t.text_primary = hex(0xECF5EE);
-  t.text_secondary = hex(0x9DB0A3);
-  t.text_tertiary = hex(0x6F8277);
+  t.text_primary = hex(0xF7FBF8);
+  t.text_secondary = hex(0xD6E4DA);
+  t.text_tertiary = hex(0xB9CCBF);
   t.text_on_accent = hex(0x06120B);
 
-  t.accent = hex(0x3BD37A);
-  t.accent_hover = hex(0x52E08C);
-  t.accent_pressed = hex(0x2FBE6B);
-  t.accent_soft = hexa(0x3BD37A, 0x1E);
-  t.accent_text = hex(0x66E29B);
+  t.accent = hex(0x46E084);
+  t.accent_hover = hex(0x5FEA96);
+  t.accent_pressed = hex(0x34C96F);
+  t.accent_soft = hexa(0x46E084, 0x38);
+  t.accent_text = hex(0x82F2AC);
 
-  t.success = hex(0x3BD37A);
-  t.success_soft = hexa(0x3BD37A, 0x1A);
-  t.warning = hex(0xE8B25B);
-  t.warning_soft = hexa(0xE8B25B, 0x20);
-  t.danger = hex(0xEF6B6B);
-  t.danger_soft = hexa(0xEF6B6B, 0x20);
-  t.info = hex(0x6DA8F0);
-  t.info_soft = hexa(0x6DA8F0, 0x20);
+  t.success = hex(0x4ADE80);
+  t.success_soft = hexa(0x4ADE80, 0x30);
+  t.warning = hex(0xF8C65C);
+  t.warning_soft = hexa(0xF8C65C, 0x34);
+  t.danger = hex(0xFF7B72);
+  t.danger_soft = hexa(0xFF7B72, 0x34);
+  t.info = hex(0x82B8FF);
+  t.info_soft = hexa(0x82B8FF, 0x34);
 
   t.shadow = hexa(0x000000, 0x40);
   t.overlay = hexa(0x020604, 0xA0);
 
-  t.hero_from = hex(0x17301F);
+  t.hero_from = hex(0x1D4029);
   t.hero_to = hex(0x101512);
   return t;
 }
@@ -101,8 +103,8 @@ Theme Theme::with_accent(Color accent) const {
   t.accent = accent;
   t.accent_hover = dark ? accent.lighten(0.12f) : accent.darken(0.08f);
   t.accent_pressed = dark ? accent.darken(0.10f) : accent.darken(0.18f);
-  t.accent_soft = accent.with_alpha(dark ? 0.14f : 0.12f);
-  t.accent_text = dark ? accent.lighten(0.20f) : accent.darken(0.22f);
+  t.accent_soft = accent.with_alpha(dark ? 0.24f : 0.12f);
+  t.accent_text = dark ? accent.lighten(0.32f) : accent.darken(0.22f);
   return t;
 }
 

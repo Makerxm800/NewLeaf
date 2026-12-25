@@ -1,6 +1,7 @@
 #include "ui/Views.h"
 
 #include "gfx/Font.h"
+#include "app/Managers.h"
 #include "platform/Platform.h"
 
 #include <algorithm>
@@ -47,7 +48,7 @@ float draw_app_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& 
   // App icon tile.
   float tileSize = compact ? 36.0f : 40.0f;
   Rect tile(row.x + 14, row.cy() - tileSize * 0.5f, tileSize, tileSize);
-  draw_app_tile(c, fonts, t, tile, a.icon_glyph, uint32_t(std::hash<std::string>{}(a.name)), tileSize * 0.26f);
+  draw_app_icon(c, fonts, t, tile, a, tileSize * 0.26f);
 
   // Reserve room for the action cluster on the right.
   float actionsW = show_actions ? (compact ? 0.0f : 178.0f) : 0.0f;
@@ -69,7 +70,7 @@ float draw_app_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& 
     } else if (a.state == UpdateState::Ignored) {
       ver = "ignored";
     } else if (a.state == UpdateState::Unknown) {
-      ver = a.installed_version + "  \u00B7  unknown";
+      ver = a.installed_version + "  \u00B7  no feed";
     } else if (a.state == UpdateState::OpenedExternal) {
       ver = "download opened";
       vcol = t.accent_text;
@@ -81,19 +82,20 @@ float draw_app_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& 
     std::string meta = a.publisher.empty() ? category_name(a.category)
                                            : a.publisher + "  \u00B7  " + category_name(a.category);
     if (a.installed_size > 0) meta += "  \u00B7  " + format_bytes(a.installed_size);
-    line(meta, row.y + 32, 18, t.text_tertiary, FontWeight::Regular, type::caption, vw + 24);
+    line(meta, row.y + 32, 18, t.text_secondary, FontWeight::Regular, type::caption, vw + 24);
   } else {
     // Three tidy lines: name / publisher / version transition.
     line(a.name, row.y + 8, 21, t.text_primary, FontWeight::SemiBold, type::body);
     std::string meta = a.publisher.empty() ? category_name(a.category)
                                            : a.publisher + "  \u00B7  " + category_name(a.category);
-    line(meta, row.y + 28, 16, t.text_tertiary, FontWeight::Regular, type::caption);
+    line(meta, row.y + 28, 16, t.text_secondary, FontWeight::Regular, type::caption);
 
     Color vcol = t.text_secondary;
     std::string vtext;
     switch (a.state) {
       case UpdateState::UpdateAvailable:
         vtext = a.installed_version + "  \u2192  " + a.latest_version;
+        if (!a.channel.empty() && a.channel != "Stable") vtext += "  (" + a.channel + ")";
         if (a.download_size > 0) vtext += "   \u00B7   " + format_bytes(a.download_size);
         vcol = t.text_secondary;
         break;
@@ -126,9 +128,13 @@ float draw_app_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& 
         vcol = t.danger;
         break;
       case UpdateState::Unknown:
-        vtext = "Update status unknown \u00B7 " +
-                (a.installed_version.empty() ? std::string("unknown version") : a.installed_version);
-        vcol = t.text_tertiary;
+        vtext = (a.installed_version.empty() || a.installed_version == "unknown"
+                     ? std::string("Version unknown")
+                     : "Version " + a.installed_version) +
+                " \u00B7 " +
+                (a.feed_note.empty() ? std::string("No official update feed for this app yet")
+                                     : a.feed_note);
+        vcol = t.text_secondary;
         break;
     }
     line(vtext, row.y + 45, 16, vcol, FontWeight::Regular, type::micro);
@@ -184,7 +190,7 @@ float draw_app_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& 
                   ButtonStyle::Primary, primary_hover, false, Icon::Download, true, true, radius::lg);
       Rect ig(clusterRight - 28, cy - 14, 28, 28);
       if (ignore_hover) c->fill_round_rect(ig, 9, t.danger_soft);
-      draw_icon(c, Icon::X, Rect(ig.x + 8, ig.y + 8, 12, 12), ignore_hover ? t.danger : t.text_tertiary, 1.9f);
+      draw_icon(c, Icon::X, Rect(ig.x + 8, ig.y + 8, 12, 12), ignore_hover ? t.danger : t.text_secondary, 2.0f);
     }
   }
 
@@ -203,7 +209,7 @@ void draw_scrollbar(Canvas* c, const Theme& t, const Rect& track, float content_
   float maxScroll = content_h - view_h;
   float frac = maxScroll > 0 ? scroll / maxScroll : 0.0f;
   float thumbY = track.y + (track.h - thumbH) * frac;
-  c->fill_round_rect(Rect(track.right() - 5, thumbY, 4, thumbH), 2, t.text_tertiary.with_alpha(0.35f));
+  c->fill_round_rect(Rect(track.right() - 6, thumbY, 5, thumbH), 2.5f, t.text_secondary.with_alpha(t.dark ? 0.75f : 0.45f));
 }
 
 } // namespace
@@ -235,12 +241,36 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   for (const auto& a : snap.apps) {
     if (!matches_search(a, search)) continue;
     if (state.filter == 2 && !a.is_ignored) continue;
-    if (state.filter == 0 && !a.actionable()) continue;
+    if (state.filter == 1 && !a.actionable()) continue;
+    if (state.filter == 0 && a.is_ignored) continue;
     visible.push_back(&a);
   }
+  auto status_rank = [](const InstalledApp* a) {
+    if (a->actionable()) return 0;
+    if (a->state == UpdateState::Downloading || a->state == UpdateState::Installing) return 0;
+    if (a->state == UpdateState::UpToDate || a->state == UpdateState::Done) return 1;
+    if (a->state == UpdateState::OpenedExternal) return 1;
+    return 2;  // unknown last, still listed with its reason
+  };
   std::sort(visible.begin(), visible.end(), [&](const InstalledApp* a, const InstalledApp* b) {
-    if (state.sort_by_size) return a->download_size > b->download_size;
-    return a->name < b->name;
+    switch (state.sort_mode) {
+      case 1: return a->name < b->name;
+      case 2: return a->name > b->name;
+      case 3: {
+        Version va = Version::parse(a->installed_version);
+        Version vb = Version::parse(b->installed_version);
+        if (va != vb) return vb < va;
+        return a->name < b->name;
+      }
+      case 4:
+        if (a->last_checked != b->last_checked) return a->last_checked > b->last_checked;
+        return a->name < b->name;
+      default: {
+        int ra = status_rank(a), rb = status_rank(b);
+        if (ra != rb) return ra < rb;
+        return a->name < b->name;
+      }
+    }
   });
 
   float x = content.x + 28;
@@ -282,28 +312,37 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
     sub = (anySize ? format_bytes(pend) + " total \u00B7 " : std::string()) +
           "last checked " + format_relative_time(snap.last_scan);
   }
-  c->draw_text_centered(fonts.pick(FontWeight::Bold), big, Rect(hero.x + 26, hero.y + 20, hero.w - 280, 36),
+  c->draw_text_centered(fonts.pick(FontWeight::Bold), big, Rect(hero.x + 26, hero.y + 20, hero.w - 260, 36),
                         t.text_primary, FontWeight::Bold, type::display, TextAlign::Left);
-  c->draw_text_centered(fonts.pick(FontWeight::Regular), sub, Rect(hero.x + 28, hero.y + 58, hero.w - 280, 22),
+  c->draw_text_centered(fonts.pick(FontWeight::Regular), sub, Rect(hero.x + 28, hero.y + 58, hero.w - 260, 22),
                         t.text_secondary, FontWeight::Regular, type::body, TextAlign::Left);
   if (snap.scanning) {
     Rect pb(hero.x + 28, hero.y + 86, std::min(320.0f, hero.w - 340), 5);
     draw_progress(c, t, pb, snap.scan_progress, t.accent);
   }
 
-  // Hero actions.
+  // Hero actions: ONE check button in the whole app. "Get all updates"
+  // only appears when updates actually exist.
   bool canUpdateAll = available > 0 && !snap.scanning && !snap.updating_all;
-  Rect updateAll(hero.right() - 208, hero.y + 14, 180, 42);
-  bool hoverAll = input.hovered(updateAll);
-  draw_button(c, fonts, t, updateAll, snap.updating_all ? "Opening\u2026" : "Get all updates", ButtonStyle::Primary,
-              hoverAll && canUpdateAll, hoverAll && input.down && canUpdateAll, Icon::Download, true, canUpdateAll, radius::lg);
-  if (click_in(updateAll) && canUpdateAll) R.action = ViewAction::UpdateAll;
-
-  Rect rescan(hero.right() - 208, hero.y + 62, 180, 32);
-  bool hoverRescan = input.hovered(rescan);
-  draw_button(c, fonts, t, rescan, "Check again", ButtonStyle::Ghost, hoverRescan, hoverRescan && input.down, Icon::Refresh, true,
-              !snap.scanning, radius::lg);
-  if (click_in(rescan) && !snap.scanning) R.action = ViewAction::Scan;
+  float heroBtnW = 196.0f;
+  if (available > 0 || snap.updating_all) {
+    Rect updateAll(hero.right() - heroBtnW - 24, hero.y + 14, heroBtnW, 44);
+    bool hoverAll = input.hovered(updateAll);
+    draw_button(c, fonts, t, updateAll, snap.updating_all ? "Working…" : "Get all updates",
+                ButtonStyle::Primary, hoverAll && canUpdateAll,
+                hoverAll && input.down && canUpdateAll, Icon::Download, true, canUpdateAll,
+                radius::lg);
+    if (click_in(updateAll) && canUpdateAll) R.action = ViewAction::UpdateAll;
+  }
+  {
+    Rect check(hero.right() - heroBtnW - 24, hero.y + (available > 0 ? 66 : 31), heroBtnW, 44);
+    bool hoverCheck = input.hovered(check);
+    draw_button(c, fonts, t, check, snap.scanning ? "Checking…" : "Check for updates",
+                available > 0 ? ButtonStyle::Secondary : ButtonStyle::Primary,
+                hoverCheck && !snap.scanning, hoverCheck && input.down && !snap.scanning,
+                Icon::Refresh, true, !snap.scanning, radius::lg);
+    if (click_in(check) && !snap.scanning) R.action = ViewAction::Scan;
+  }
 
   // --- Stat strip ---------------------------------------------------------
   y = hero.bottom() + 14;
@@ -322,7 +361,8 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
       Rect cell(strip.x + i * cellW, strip.y, cellW, strip.h);
       if (i > 0) c->fill_rect(Rect(cell.x, cell.y + 12, 1, cell.h - 24), t.hairline);
       Rect ib(cell.x + 16, cell.cy() - 12, 24, 24);
-      c->fill_round_rect(ib, 8, stats[i].tint.with_alpha(0.16f));
+      c->fill_round_rect(ib, 8, stats[i].tint.with_alpha(t.dark ? 0.34f : 0.16f));
+      c->stroke_round_rect(ib.inset(0.5f), 8, 1.2f, stats[i].tint.with_alpha(t.dark ? 0.75f : 0.30f));
       draw_icon(c, stats[i].icon, ib.inset(5), stats[i].tint, 1.8f);
       c->draw_text_centered(fonts.pick(FontWeight::Bold), stats[i].value,
                             Rect(cell.x + 48, cell.y + 8, cell.w - 56, 24), t.text_primary,
@@ -335,8 +375,8 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   y += 58 + 16;
 
   // --- Filter tabs + sort -------------------------------------------------
-  std::string labels[3] = {"Available", "All apps", "Ignored"};
-  Rect tabs(x, y, 300, 34);
+  std::string labels[3] = {"All apps", "Updates available", "Ignored"};
+  Rect tabs(x, y, 430, 42);
   int hoverTab = -1;
   for (int i = 0; i < 3; ++i) {
     Rect cell(tabs.x + tabs.w / 3.0f * i, tabs.y, tabs.w / 3.0f, tabs.h);
@@ -345,13 +385,30 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   }
   draw_segmented(c, fonts, t, tabs, labels, 3, state.filter, hoverTab);
 
-  Rect sortBtn(x + w - 138, y, 138, 34);
-  std::string sortLabel = state.sort_by_size ? "Largest first" : "Name (A\u2013Z)";
+  // Sort by: a real dropdown. Big target, opens a menu, checkmark on the
+  // current choice, list re-sorts immediately, choice persists (App saves).
+  static const char* kSortLabels[5] = {"Status (updates first)", "Name (A–Z)", "Name (Z–A)",
+                                       "Version (newest first)", "Recently checked"};
+  Rect sortBtn(x + w - 252, y, 252, 42);
   bool hoverSort = input.hovered(sortBtn);
-  draw_button(c, fonts, t, sortBtn, sortLabel, ButtonStyle::Secondary, hoverSort, hoverSort && input.down, Icon::Sort, true, true,
-              radius::lg);
-  if (click_in(sortBtn)) state.sort_by_size = !state.sort_by_size;
-  y += 34 + 14;
+  {
+    c->fill_round_rect(sortBtn, radius::lg, hoverSort || state.sort_open ? t.surface_hover : t.surface);
+    c->stroke_round_rect(sortBtn.inset(0.5f), radius::lg, 1.0f,
+                         state.sort_open ? t.accent : t.hairline_strong);
+    draw_icon(c, Icon::Sort, Rect(sortBtn.x + 14, sortBtn.cy() - 9, 18, 18), t.dark ? t.text_primary : t.text_secondary, 2.0f);
+    std::string label = std::string("Sort by: ") +
+                        kSortLabels[std::max(0, std::min(4, state.sort_mode))];
+    // Shorten the status label inside the button.
+    if (state.sort_mode == 0) label = "Sort by: Status";
+    if (state.sort_mode == 3) label = "Sort by: Version";
+    c->draw_text_centered(fonts.pick(FontWeight::SemiBold), label,
+                          Rect(sortBtn.x + 42, sortBtn.y, sortBtn.w - 76, sortBtn.h),
+                          t.text_primary, FontWeight::SemiBold, type::label, TextAlign::Left);
+    draw_icon(c, state.sort_open ? Icon::ChevronDown : Icon::ChevronRight,
+              Rect(sortBtn.right() - 30, sortBtn.cy() - 8, 16, 16), t.dark ? t.text_primary : t.text_secondary, 2.0f);
+    if (click_in(sortBtn)) state.sort_open = !state.sort_open;
+  }
+  y += 42 + 14;
 
   // --- List card ----------------------------------------------------------
   Rect listCard(x, y, w, content.bottom() - y - 20);
@@ -359,7 +416,7 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   draw_card(c, t, listCard, radius::xl, false);
 
   Rect header(listCard.x, listCard.y, listCard.w, 38);
-  const char* listTitle = state.filter == 2 ? "Ignored apps" : (state.filter == 1 ? "All apps" : "Ready to update");
+  const char* listTitle = state.filter == 2 ? "Ignored apps" : (state.filter == 1 ? "Updates available" : "All apps");
   c->draw_text_centered(fonts.pick(FontWeight::SemiBold), listTitle,
                         Rect(header.x + 18, header.y, header.w - 36, header.h), t.text_secondary,
                         FontWeight::SemiBold, type::caption, TextAlign::Left);
@@ -384,7 +441,7 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
     } else if (state.filter == 2) {
       Rect ring(rowsArea.cx() - 26, cy, 52, 52);
       c->fill_round_rect(ring, 26, t.surface_sunken);
-      draw_icon(c, Icon::BellOff, ring.inset(14), t.text_tertiary, 1.9f);
+      draw_icon(c, Icon::BellOff, ring.inset(14), t.dark ? t.text_primary : t.text_tertiary, 2.0f);
       c->draw_text_centered(fonts.pick(FontWeight::SemiBold), "No ignored apps",
                             Rect(rowsArea.x, cy + 60, rowsArea.w, 24), t.text_primary, FontWeight::SemiBold,
                             type::body, TextAlign::Center);
@@ -402,8 +459,8 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
                             type::body, TextAlign::Center);
       c->draw_text_centered(fonts.pick(FontWeight::Regular),
                             !search.empty() ? "Try a different search."
-                            : snap.apps.empty() ? "Use Scan for updates to check this machine."
-                            : unknown > 0 ? "Apps with unknown status are in All apps."
+                            : snap.apps.empty() ? "Use Check for updates to check this machine."
+                            : state.filter == 1 ? "No updates are available right now."
                                           : "Every app NewLeaf can check is current.",
                             Rect(rowsArea.x, cy + 84, rowsArea.w, 20), t.text_tertiary, FontWeight::Regular,
                             type::caption, TextAlign::Center);
@@ -449,6 +506,43 @@ ViewResult draw_updates_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   R.scrollbar = Rect(rowsArea.right() - 5, rowsArea.y, 4, rowsArea.h);
   R.scroll_track = rowsArea;
 
+  // Sort dropdown menu (overlay, above the list).
+  state.sort_anim += ((state.sort_open ? 1.0f : 0.0f) - state.sort_anim) *
+                     (animations_enabled() ? std::min(1.0f, dt * 14.0f) : 1.0f);
+  if (state.sort_open || state.sort_anim > 0.02f) {
+    float menuW = 280.0f;
+    float itemH = 42.0f;
+    float menuH = itemH * 5 + 12;
+    Rect menu(x + w - menuW, tabs.bottom() + 8 - (1.0f - ease::out_cubic(state.sort_anim)) * 6.0f,
+              menuW, menuH);
+    c->drop_shadow(menu, Corners(radius::xl), t.shadow, 0.0f, 22.0f, 0.0f, 8.0f);
+    c->fill_round_rect(menu, radius::xl, t.surface_raised);
+    c->stroke_round_rect(menu.inset(0.5f), radius::xl, 1.0f, t.hairline_strong);
+    for (int i = 0; i < 5; ++i) {
+      Rect item(menu.x + 6, menu.y + 6 + i * itemH, menu.w - 12, itemH);
+      bool hov = input.hovered(item);
+      bool sel = i == state.sort_mode;
+      if (hov) c->fill_round_rect(item, radius::md, t.surface_hover);
+      if (sel) c->fill_round_rect(item, radius::md, t.accent_soft);
+      c->draw_text_centered(fonts.pick(sel ? FontWeight::SemiBold : FontWeight::Medium),
+                            kSortLabels[i], Rect(item.x + 16, item.y, item.w - 52, item.h),
+                            sel ? t.accent_text : t.text_primary,
+                            sel ? FontWeight::SemiBold : FontWeight::Medium, type::label,
+                            TextAlign::Left);
+      if (sel)
+        draw_icon(c, Icon::Check, Rect(item.right() - 34, item.cy() - 9, 18, 18), t.accent, 2.2f);
+      if (state.sort_open && click_in(item)) {
+        state.sort_mode = i;
+        state.sort_changed = true;
+        state.sort_open = false;
+        state.scroll = 0;
+      }
+    }
+    // Click elsewhere closes (the button click itself already toggled).
+    if (state.sort_open && clicked && !input.hovered(menu) && !input.hovered(sortBtn))
+      state.sort_open = false;
+  }
+
   (void)dt;
   c->pop_clip();
   return R;
@@ -491,7 +585,7 @@ ViewResult draw_installed_view(Canvas* c, const UiFonts& fonts, const Theme& t, 
   float cx = x;
   for (const auto& chip : chips) {
     float tw = c->text_width(fonts.pick(FontWeight::Medium), chip.label, FontWeight::Medium, type::caption);
-    Rect cr(cx, y, tw + 26, 32);
+    Rect cr(cx, y, tw + 32, 40);
     if (cr.right() > x + w - 236) break;
     bool sel = state.filter_category == chip.cat;
     bool hov = input.hovered(cr);
@@ -509,7 +603,7 @@ ViewResult draw_installed_view(Canvas* c, const UiFonts& fonts, const Theme& t, 
   }
 
   // Sort segmented (animated pill).
-  Rect sortBox(x + w - 220, y, 220, 32);
+  Rect sortBox(x + w - 240, y, 240, 40);
   std::string sortLabels[3] = {"Name", "Publisher", "Size"};
   int hoverSort = -1;
   for (int i = 0; i < 3; ++i) {
@@ -518,14 +612,14 @@ ViewResult draw_installed_view(Canvas* c, const UiFonts& fonts, const Theme& t, 
     if (click_in(cell)) state.sort_mode = i;
   }
   draw_segmented(c, fonts, t, sortBox, sortLabels, 3, state.sort_mode, hoverSort);
-  y += 32 + 16;
+  y += 40 + 16;
 
   // List card.
   Rect listCard(x, y, w, content.bottom() - y - 20);
   if (listCard.h < 160) listCard.h = 160;
   draw_card(c, t, listCard, radius::xl, false);
   Rect header(listCard.x, listCard.y, listCard.w, 38);
-  c->draw_text_centered(fonts.pick(FontWeight::SemiBold), "Installed software",
+  c->draw_text_centered(fonts.pick(FontWeight::SemiBold), "My apps",
                         Rect(header.x + 18, header.y, header.w - 36, header.h), t.text_secondary,
                         FontWeight::SemiBold, type::caption, TextAlign::Left);
   c->draw_text_centered(fonts.pick(FontWeight::Regular),
@@ -604,7 +698,7 @@ ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   c->draw_text_centered(fonts.pick(FontWeight::Bold), std::to_string(success),
                         Rect(summary.x + 224, summary.y + 12, 120, 34), t.success, FontWeight::Bold, 30.0f,
                         TextAlign::Left);
-  c->draw_text_centered(fonts.pick(FontWeight::Medium), "Downloads opened",
+  c->draw_text_centered(fonts.pick(FontWeight::Medium), "Completed actions",
                         Rect(summary.x + 224, summary.y + 48, 200, 18), t.text_tertiary, FontWeight::Medium,
                         type::caption, TextAlign::Left);
   if (total > 0) {
@@ -612,7 +706,7 @@ ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
     draw_progress(c, t, bar, float(success) / float(total), t.success, 999, false);
   }
 
-  Rect clear(summary.right() - 154, summary.cy() - 17, 134, 34);
+  Rect clear(summary.right() - 174, summary.cy() - 20, 154, 40);
   bool clearHover = input.hovered(clear) && !snap.history.empty();
   draw_button(c, fonts, t, clear, state.confirm_clear ? "Click again to clear" : "Clear history",
               state.confirm_clear ? ButtonStyle::Danger : ButtonStyle::Ghost, clearHover,
@@ -640,7 +734,7 @@ ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
     float cy = rowsArea.y + 60;
     Rect ring(rowsArea.cx() - 26, cy, 52, 52);
     c->fill_round_rect(ring, 26, t.surface_sunken);
-    draw_icon(c, Icon::History, ring.inset(14), t.text_tertiary, 1.9f);
+    draw_icon(c, Icon::History, ring.inset(14), t.dark ? t.text_primary : t.text_tertiary, 2.0f);
     c->draw_text_centered(fonts.pick(FontWeight::SemiBold), "No update actions yet",
                           Rect(rowsArea.x, cy + 60, rowsArea.w, 24), t.text_primary, FontWeight::SemiBold,
                           type::body, TextAlign::Center);
@@ -666,7 +760,7 @@ ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
         }
       }
       if (glyph.empty()) glyph = "?";
-      draw_app_tile(c, fonts, t, tile, glyph, uint32_t(std::hash<std::string>{}(h.app_name)), 10.0f);
+      draw_app_icon_by_id(c, fonts, t, tile, h.app_id, h.app_name, glyph, 10.0f);
       c->draw_text_centered(fonts.pick(FontWeight::SemiBold), h.app_name,
                             Rect(tile.right() + 14, row.y + 12, row.w - 380, 20), t.text_primary,
                             FontWeight::SemiBold, type::body, TextAlign::Left);
@@ -705,6 +799,319 @@ ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, co
   return R;
 }
 
+
+// ---------------------------------------------------------------------------
+// Package managers
+// ---------------------------------------------------------------------------
+namespace {
+Color manager_state_color(const Theme& t, ManagerState s) {
+  switch (s) {
+    case ManagerState::Ready: return t.success;
+    case ManagerState::Failed: return t.danger;
+    case ManagerState::Checking: return t.info;
+    case ManagerState::NotFound: return t.warning;
+    default: return t.text_secondary;  // Disabled: readable, not dim grey
+  }
+}
+std::string manager_initials(const std::string& name) {
+  std::string out;
+  bool start = true;
+  for (char ch : name) {
+    if (std::isalnum((unsigned char)ch)) {
+      if (start) out += char(std::toupper((unsigned char)ch));
+      start = false;
+      if (out.size() >= 2) break;
+    } else start = true;
+  }
+  return out.empty() ? "?" : out;
+}
+}  // namespace
+
+ViewResult draw_managers_view(Canvas* c, const UiFonts& fonts, const Theme& t,
+                              const Rect& content, const AppSnapshot& snap,
+                              ManagersViewState& state, InputState& input) {
+  ViewResult R;
+  c->push_clip(content);
+  bool clicked = input.clicked;
+  auto click_in = [&](const Rect& r) { return clicked && input.hovered(r); };
+  float x = content.x + 28;
+  float w = content.w - 56 - 12;
+  float y = content.y + 8;
+
+  // Header actions: bundles.
+  Rect exportBtn(x + w - 320, y, 154, 42);
+  Rect importBtn(x + w - 154, y, 154, 42);
+  draw_button(c, fonts, t, exportBtn, "Export bundle", ButtonStyle::Secondary,
+              input.hovered(exportBtn), input.hovered(exportBtn) && input.down, Icon::Download,
+              true, true, radius::lg);
+  if (click_in(exportBtn)) R.action = ViewAction::ExportBundle;
+  draw_button(c, fonts, t, importBtn, "Import bundle", ButtonStyle::Secondary,
+              input.hovered(importBtn), input.hovered(importBtn) && input.down, Icon::Package,
+              true, true, radius::lg);
+  if (click_in(importBtn)) R.action = ViewAction::ImportBundle;
+  c->draw_text_centered(fonts.pick(FontWeight::Regular),
+                        "Enabled managers are checked during every update check.",
+                        Rect(x, y, w - 340, 42), t.text_secondary, FontWeight::Regular,
+                        type::body, TextAlign::Left);
+  y += 56;
+
+  Rect listCard(x, y, w, content.bottom() - y - 20);
+  if (listCard.h < 160) listCard.h = 160;
+  draw_card(c, t, listCard, radius::xl, false);
+  Rect rowsArea(listCard.x, listCard.y + 6, listCard.w, listCard.h - 16);
+  c->push_clip(rowsArea);
+  float rowY = rowsArea.y - state.scroll;
+  const float rowH = 72.0f;
+  if (snap.managers.empty()) {
+    c->draw_text_centered(fonts.pick(FontWeight::Medium), "Detecting package managers…",
+                          Rect(rowsArea.x, rowsArea.y + 50, rowsArea.w, 24), t.text_secondary,
+                          FontWeight::Medium, type::body, TextAlign::Center);
+  }
+  for (const auto& m : snap.managers) {
+    Rect row(rowsArea.x + 8, rowY, rowsArea.w - 16, rowH);
+    bool onScreen = row.bottom() > rowsArea.y && row.y < rowsArea.bottom();
+    if (onScreen) {
+      bool hover = input.hovered(row);
+      if (hover) c->fill_round_rect(row.inset(0, 3), radius::lg, t.surface_hover);
+      Rect tile(row.x + 12, row.cy() - 22, 44, 44);
+      draw_app_tile(c, fonts, t, tile, manager_initials(m.name),
+                    uint32_t(std::hash<std::string>{}(m.id)), 12.0f);
+      float textX = tile.right() + 16;
+      c->draw_text_centered(fonts.pick(FontWeight::SemiBold), m.name,
+                            Rect(textX, row.y + 13, row.w - 430, 22), t.text_primary,
+                            FontWeight::SemiBold, type::body, TextAlign::Left);
+      std::string desc = m.description;
+      if (!m.version.empty() && m.state == ManagerState::Ready)
+        desc += "  ·  v" + m.version;
+      if (m.package_count >= 0 && m.state == ManagerState::Ready)
+        desc += "  ·  " + std::to_string(m.package_count) + " outdated";
+      c->draw_text_centered(fonts.pick(FontWeight::Regular), desc,
+                            Rect(textX, row.y + 37, row.w - 430, 18), t.text_secondary,
+                            FontWeight::Regular, type::caption, TextAlign::Left);
+      // Status badge.
+      std::string badge = manager_state_name(m.enabled ? m.state : ManagerState::Disabled);
+      Color bc = manager_state_color(t, m.enabled ? m.state : ManagerState::Disabled);
+      float bw = c->text_width(fonts.pick(FontWeight::SemiBold), badge, FontWeight::SemiBold,
+                               type::micro) + 30;
+      Rect bb(row.right() - 190 - bw, row.cy() - 13, bw, 26);
+      c->fill_round_rect(bb, 13, bc.with_alpha(t.dark ? 0.32f : 0.13f));
+      c->stroke_round_rect(bb.inset(0.5f), 13, 1.2f, bc.with_alpha(0.80f));
+      c->fill_circle(bb.x + 13, bb.cy(), 4.5f, bc);
+      c->draw_text_centered(fonts.pick(FontWeight::SemiBold), badge,
+                            Rect(bb.x + 20, bb.y, bb.w - 24, bb.h), bc, FontWeight::SemiBold,
+                            type::micro, TextAlign::Left);
+      // Toggle (56x32, whole right cluster is the target).
+      Rect tr(row.right() - 116, row.cy() - 16, 56, 32);
+      draw_toggle(c, t, tr, m.enabled, hover, true, "mgr:" + m.id);
+      Rect chev(row.right() - 48, row.cy() - 20, 40, 40);
+      draw_icon(c, Icon::ChevronRight, chev.inset(11), t.dark ? t.text_primary : t.text_tertiary, 2.1f);
+      c->fill_rect(Rect(row.x + 72, row.bottom() - 1, row.w - 88, 1),
+                   t.hairline.with_alpha(0.45f));
+      Rect toggleHit(row.right() - 176, row.y, 124, rowH);
+      if (!state.detail_id.empty()) {
+        // Detail popup is modal.
+      } else if (click_in(toggleHit)) {
+        R.action = ViewAction::ToggleManager;
+        R.app_id = m.id;
+      } else if (click_in(row)) {
+        state.detail_id = m.id;
+      }
+    }
+    rowY += rowH;
+  }
+  float contentH = rowY - rowsArea.y + state.scroll;
+  c->pop_clip();
+  float maxScroll = std::max(0.0f, contentH - rowsArea.h);
+  apply_scrollbar_drag(state.scroll, state.scrollbar_drag, rowsArea, contentH, rowsArea.h, input);
+  if (input.wheel != 0.0f && input.hovered(rowsArea) && state.detail_id.empty())
+    state.scroll -= input.wheel;
+  state.scroll = clampf(state.scroll, 0.0f, maxScroll);
+  draw_scrollbar(c, t, rowsArea, contentH, rowsArea.h, state.scroll);
+
+  // Detail popup.
+  if (!state.detail_id.empty()) {
+    const PackageManager* sel = nullptr;
+    for (const auto& m : snap.managers)
+      if (m.id == state.detail_id) sel = &m;
+    if (!sel) {
+      state.detail_id.clear();
+    } else {
+      c->fill_rect(content, t.overlay);
+      float pw = std::min(520.0f, content.w - 48);
+      float ph = 380.0f;
+      Rect popup(content.cx() - pw * 0.5f, content.cy() - ph * 0.5f, pw, ph);
+      c->drop_shadow(popup, Corners(radius::xxl), Color::rgba(0x000000, 0x55), 0, 30, 0, 12);
+      c->fill_round_rect(popup, radius::xxl, t.surface_raised);
+      c->stroke_round_rect(popup.inset(0.5f), radius::xxl, 1.0f, t.hairline_strong);
+      Rect tile(popup.x + 24, popup.y + 24, 52, 52);
+      draw_app_tile(c, fonts, t, tile, manager_initials(sel->name),
+                    uint32_t(std::hash<std::string>{}(sel->id)), 14.0f);
+      c->draw_text_centered(fonts.pick(FontWeight::Bold), sel->name,
+                            Rect(tile.right() + 16, popup.y + 26, pw - 160, 26),
+                            t.text_primary, FontWeight::Bold, type::title, TextAlign::Left);
+      c->draw_text_centered(fonts.pick(FontWeight::Regular), sel->description,
+                            Rect(tile.right() + 16, popup.y + 54, pw - 160, 20),
+                            t.text_secondary, FontWeight::Regular, type::caption,
+                            TextAlign::Left);
+      Rect close(popup.right() - 58, popup.y + 14, 44, 44);
+      if (input.hovered(close))
+        c->fill_circle(close.cx(), close.cy(), 19, t.surface_hover);
+      draw_icon(c, Icon::X, close.inset(13), t.dark ? t.text_primary : t.text_secondary, 2.1f);
+      float ly = popup.y + 104;
+      auto info_row = [&](const std::string& label, const std::string& value) {
+        c->draw_text_centered(fonts.pick(FontWeight::Medium), label,
+                              Rect(popup.x + 24, ly, 150, 22), t.text_secondary,
+                              FontWeight::Medium, type::label, TextAlign::Left);
+        c->draw_text_centered(fonts.pick(FontWeight::Regular),
+                              value.empty() ? "—" : value,
+                              Rect(popup.x + 180, ly, pw - 204, 22), t.text_primary,
+                              FontWeight::Regular, type::label, TextAlign::Left);
+        ly += 34;
+      };
+      info_row("Status", manager_state_name(sel->enabled ? sel->state : ManagerState::Disabled));
+      info_row("Version", sel->version);
+      info_row("Path", sel->path);
+      info_row("Outdated", sel->package_count >= 0 ? std::to_string(sel->package_count) : "—");
+      info_row("Last check",
+               sel->last_check ? format_relative_time(sel->last_check) : "never");
+      if (!sel->error.empty()) info_row("Error", sel->error);
+      float by = popup.bottom() - 64;
+      float bw3 = (pw - 48 - 24) / 3.0f;
+      Rect toggleBtn(popup.x + 24, by, bw3, 42);
+      draw_button(c, fonts, t, toggleBtn, sel->enabled ? "Disable" : "Enable",
+                  ButtonStyle::Secondary, input.hovered(toggleBtn),
+                  input.hovered(toggleBtn) && input.down, Icon::Settings, true, true,
+                  radius::lg);
+      if (click_in(toggleBtn)) {
+        R.action = ViewAction::ToggleManager;
+        R.app_id = sel->id;
+      }
+      Rect checkBtn(popup.x + 24 + bw3 + 12, by, bw3, 42);
+      draw_button(c, fonts, t, checkBtn, "Check now", ButtonStyle::Primary,
+                  input.hovered(checkBtn), input.hovered(checkBtn) && input.down,
+                  Icon::Refresh, true, sel->enabled, radius::lg);
+      if (click_in(checkBtn) && sel->enabled) {
+        R.action = ViewAction::CheckManager;
+        R.app_id = sel->id;
+      }
+      Rect docsBtn(popup.x + 24 + (bw3 + 12) * 2, by, bw3, 42);
+      draw_button(c, fonts, t, docsBtn, "Website", ButtonStyle::Secondary,
+                  input.hovered(docsBtn), input.hovered(docsBtn) && input.down,
+                  Icon::External, true, true, radius::lg);
+      if (click_in(docsBtn)) {
+        R.action = ViewAction::ManagerDocs;
+        R.app_id = sel->docs_url;
+      }
+      if (clicked && (input.hovered(close) || !input.hovered(popup)))
+        state.detail_id.clear();
+    }
+  }
+  c->pop_clip();
+  return R;
+}
+
+// ---------------------------------------------------------------------------
+// Discover
+// ---------------------------------------------------------------------------
+ViewResult draw_discover_view(Canvas* c, const UiFonts& fonts, const Theme& t,
+                              const Rect& content, const AppSnapshot& snap,
+                              DiscoverViewState& state, const std::string& search,
+                              InputState& input) {
+  ViewResult R;
+  c->push_clip(content);
+  bool clicked = input.clicked;
+  auto click_in = [&](const Rect& r) { return clicked && input.hovered(r); };
+  float x = content.x + 28;
+  float w = content.w - 56 - 12;
+  float y = content.y + 8;
+
+  std::string hint = search.empty()
+      ? "Type in the search box above to search enabled package managers."
+      : snap.discover_busy ? "Searching package managers…"
+                           : std::to_string(snap.discover.size()) + " results for \"" + search +
+                                 "\"";
+  c->draw_text_centered(fonts.pick(FontWeight::Regular), hint, Rect(x, y, w, 24),
+                        t.text_secondary, FontWeight::Regular, type::body, TextAlign::Left);
+  y += 36;
+  if (snap.discover_busy) {
+    draw_progress(c, t, Rect(x, y, std::min(320.0f, w), 5), 0.6f, t.accent);
+    y += 16;
+  }
+  Rect listCard(x, y, w, content.bottom() - y - 20);
+  if (listCard.h < 160) listCard.h = 160;
+  draw_card(c, t, listCard, radius::xl, false);
+  Rect rowsArea(listCard.x, listCard.y + 6, listCard.w, listCard.h - 16);
+  c->push_clip(rowsArea);
+  float rowY = rowsArea.y - state.scroll;
+  const float rowH = 68.0f;
+  if (snap.discover.empty() && !snap.discover_busy) {
+    Rect ring(rowsArea.cx() - 26, rowsArea.y + 50, 52, 52);
+    c->fill_round_rect(ring, 26, t.surface_sunken);
+    draw_icon(c, Icon::Search, ring.inset(14), t.dark ? t.text_primary : t.text_tertiary, 2.0f);
+    c->draw_text_centered(fonts.pick(FontWeight::SemiBold),
+                          search.empty() ? "Find new software" : "No packages found",
+                          Rect(rowsArea.x, rowsArea.y + 114, rowsArea.w, 24), t.text_primary,
+                          FontWeight::SemiBold, type::body, TextAlign::Center);
+    c->draw_text_centered(
+        fonts.pick(FontWeight::Regular),
+        search.empty() ? "Results come from WinGet, Scoop, npm, Homebrew and your other "
+                         "enabled managers."
+                       : "Try a different name, or enable more package managers.",
+        Rect(rowsArea.x, rowsArea.y + 140, rowsArea.w, 20), t.text_secondary,
+        FontWeight::Regular, type::caption, TextAlign::Center);
+  }
+  for (const auto& pkg : snap.discover) {
+    Rect row(rowsArea.x + 8, rowY, rowsArea.w - 16, rowH);
+    bool onScreen = row.bottom() > rowsArea.y && row.y < rowsArea.bottom();
+    if (onScreen) {
+      bool hover = input.hovered(row);
+      if (hover) c->fill_round_rect(row.inset(0, 3), radius::lg, t.surface_hover);
+      Rect tile(row.x + 12, row.cy() - 20, 40, 40);
+      draw_app_tile(c, fonts, t, tile, manager_initials(pkg.name),
+                    uint32_t(std::hash<std::string>{}(pkg.manager_id + pkg.name)), 11.0f);
+      float textX = tile.right() + 14;
+      c->draw_text_centered(fonts.pick(FontWeight::SemiBold), pkg.name,
+                            Rect(textX, row.y + 11, row.w - 360, 22), t.text_primary,
+                            FontWeight::SemiBold, type::body, TextAlign::Left);
+      std::string meta = pkg.id;
+      if (!pkg.latest_version.empty()) meta += "  ·  v" + pkg.latest_version;
+      if (!pkg.description.empty()) meta += "  ·  " + pkg.description;
+      c->draw_text_centered(fonts.pick(FontWeight::Regular), meta,
+                            Rect(textX, row.y + 35, row.w - 360, 18), t.text_secondary,
+                            FontWeight::Regular, type::caption, TextAlign::Left);
+      // Source badge.
+      std::string src = pkg.manager_id;
+      float bw = c->text_width(fonts.pick(FontWeight::SemiBold), src, FontWeight::SemiBold,
+                               type::micro) + 24;
+      Rect bb(row.right() - 150 - bw, row.cy() - 13, bw, 26);
+      c->fill_round_rect(bb, 13, t.accent_soft);
+      c->stroke_round_rect(bb.inset(0.5f), 13, 1.2f, t.accent.with_alpha(t.dark ? 0.85f : 0.40f));
+      c->draw_text_centered(fonts.pick(FontWeight::SemiBold), src, bb, t.accent_text,
+                            FontWeight::SemiBold, type::micro, TextAlign::Center);
+      Rect btn(row.right() - 134, row.cy() - 20, 118, 40);
+      draw_button(c, fonts, t, btn, "Install", ButtonStyle::Primary, input.hovered(btn),
+                  input.hovered(btn) && input.down, Icon::Download, true, true, radius::lg);
+      if (click_in(btn)) {
+        R.action = ViewAction::InstallPackage;
+        R.app_id = pkg.manager_id + "\n" + pkg.id;
+        R.extra = pkg.name;
+      }
+      c->fill_rect(Rect(row.x + 66, row.bottom() - 1, row.w - 82, 1),
+                   t.hairline.with_alpha(0.45f));
+    }
+    rowY += rowH;
+  }
+  float contentH = rowY - rowsArea.y + state.scroll;
+  c->pop_clip();
+  float maxScroll = std::max(0.0f, contentH - rowsArea.h);
+  apply_scrollbar_drag(state.scroll, state.scrollbar_drag, rowsArea, contentH, rowsArea.h, input);
+  if (input.wheel != 0.0f && input.hovered(rowsArea)) state.scroll -= input.wheel;
+  state.scroll = clampf(state.scroll, 0.0f, maxScroll);
+  draw_scrollbar(c, t, rowsArea, contentH, rowsArea.h, state.scroll);
+  c->pop_clip();
+  return R;
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -716,42 +1123,79 @@ ViewResult draw_settings_view(Canvas* c, const UiFonts& fonts, const Theme& t, c
   bool clicked = input.clicked;
   auto click_in = [&](const Rect& r) { return clicked && input.hovered(r); };
 
-  float x = content.x + 28;
-  float w = content.w - 56 - 12;
+  // Popup layout: comfortable padding, full-width rows, big hit targets.
+  float x = content.x + 24;
+  float w = content.w - 48;
   float y = content.y + 8 - state.scroll;
 
-  auto section_label = [&](const std::string& title) {
-    draw_section_label(c, fonts, Rect(x + 4, y, w, 18), title, t.text_tertiary);
-    y += 26;
+  // Search settings (filters whole sections by keyword).
+  {
+    Rect search(x, y, w, 42);
+    draw_search_field(c, fonts, t, search, state.query, state.search_focused,
+                      input.hovered(search), !state.query.empty(), "Search settings");
+    if (click_in(search)) state.search_focused = true;
+    else if (clicked) state.search_focused = false;
+    y += 56;
+  }
+  auto section_visible = [&](const std::string& keywords) {
+    if (state.query.empty()) return true;
+    std::string q = state.query;
+    for (auto& ch : q) ch = char(std::tolower((unsigned char)ch));
+    return keywords.find(q) != std::string::npos;
+  };
+  auto section_label = [&](const std::string& title, Icon icon) {
+    Rect chip(x + 2, y - 3, 26, 26);
+    c->fill_round_rect(chip, 8, t.accent_soft);
+    c->stroke_round_rect(chip.inset(0.5f), 8, 1.2f, t.accent.with_alpha(t.dark ? 0.70f : 0.35f));
+    draw_icon(c, icon, chip.inset(5), t.accent_text, 2.0f);
+    draw_section_label(c, fonts, Rect(x + 36, y, w - 36, 18), title, t.text_primary);
+    y += 30;
   };
 
-  // Draws a settings row and returns its rect. Toggle controls are placed by the
-  // caller so their hit areas line up exactly with the drawn switch.
   auto row = [&](const std::string& title, const std::string& desc, float rowH) {
     Rect r(x, y, w, rowH);
     bool hover = input.hovered(r);
-    if (hover) c->fill_round_rect(r, radius::lg, t.surface_hover.with_alpha(0.45f));
-    float titleY = desc.empty() ? r.y + (rowH - 20) * 0.5f : r.y + 9;
-    float textW = r.w < 760 ? r.w - 356 : r.w - 240;
-    c->push_clip(Rect(r.x + 20, r.y, textW, rowH));
-    c->draw_text_centered(fonts.pick(FontWeight::Medium), title, Rect(r.x + 20, titleY, textW, 20),
-                          t.text_primary, FontWeight::Medium, type::body, TextAlign::Left);
+    if (hover) c->fill_round_rect(r, radius::lg, t.surface_hover.with_alpha(0.5f));
+    float titleY = desc.empty() ? r.y + (rowH - 20) * 0.5f : r.y + 10;
+    float textW = r.w - 210;
+    c->push_clip(Rect(r.x + 18, r.y, textW, rowH));
+    c->draw_text_centered(fonts.pick(FontWeight::SemiBold), title, Rect(r.x + 18, titleY, textW, 20),
+                          t.text_primary, FontWeight::SemiBold, type::body, TextAlign::Left);
     if (!desc.empty()) {
-      c->draw_text_centered(fonts.pick(FontWeight::Regular), desc, Rect(r.x + 20, titleY + 20, textW, 17),
-                            t.text_tertiary, FontWeight::Regular, type::caption, TextAlign::Left);
+      c->draw_text_centered(fonts.pick(FontWeight::Regular), desc,
+                            Rect(r.x + 18, titleY + 21, textW, 17), t.text_secondary,
+                            FontWeight::Regular, type::caption, TextAlign::Left);
     }
     c->pop_clip();
     y += rowH;
     return r;
   };
 
+  // Toggle row: whole row is the hit target (min 58px tall), switch 56x32
+  // with an On/Off label so state is unmistakable.
+  auto toggle_row = [&](const std::string& title, const std::string& desc, bool& value,
+                        const char* id) {
+    Rect r = row(title, desc, 62);
+    Rect tr(r.right() - 108, r.cy() - 16, 56, 32);
+    c->draw_text_centered(fonts.pick(FontWeight::SemiBold), value ? "Enabled" : "Disabled",
+                          Rect(tr.x - 84, r.y, 76, r.h), value ? t.accent_text : t.text_primary,
+                          FontWeight::SemiBold, type::caption, TextAlign::Right);
+    draw_toggle(c, t, tr, value, input.hovered(r), true, id);
+    if (click_in(r)) value = !value;
+    return r;
+  };
+  auto divider = [&](const Rect& card, float at_y) {
+    c->fill_rect(Rect(card.x + 18, at_y, card.w - 36, 1), t.hairline);
+  };
+
   // --- Appearance ---------------------------------------------------------
-  section_label("APPEARANCE");
+  if (section_visible("appearance theme accent color animations dark light")) {
+  section_label("APPEARANCE", Icon::Sun);
   {
-    Rect card(x, y, w, 184);
+    Rect card(x, y, w, 62 + 58 + 62);
     draw_card(c, t, card, radius::xl, false);
-    Rect r = row("Theme", "Choose how NewLeaf looks. System follows your OS setting.", 64);
-    Rect seg(card.right() - 316, r.cy() - 17, 296, 34);
+    Rect r = row("Theme", "Light, dark, or follow your system.", 62);
+    Rect seg(card.right() - 292, r.cy() - 20, 272, 40);
     std::string names[3] = {"Light", "Dark", "System"};
     int hoverTheme = -1;
     for (int i = 0; i < 3; ++i) {
@@ -760,43 +1204,42 @@ ViewResult draw_settings_view(Canvas* c, const UiFonts& fonts, const Theme& t, c
       if (click_in(cell)) mode = ThemeMode(i);
     }
     draw_segmented(c, fonts, t, seg, names, 3, int(mode), hoverTheme);
-    c->fill_rect(Rect(card.x + 20, card.y + 64, card.w - 40, 1), t.hairline);
-    Rect r2 = row("Accent color", "NewLeaf green is tuned for clarity in both themes.", 58);
-    // Accent swatches: each is a real selectable preference, persisted with
-    // the rest of the settings. Theme recomputes its accent roles from it.
+    divider(card, card.y + 62);
+    Rect r2 = row("Accent color", "Pick NewLeaf's highlight colour.", 58);
     for (int i = 0; i < 5; ++i) {
-      float sx = card.right() - 300 + i * 34;
-      Rect sw2(sx, r2.cy() - 10, 22, 22);
-      Color col = t.accent_for_index(i);
-      c->fill_circle(sw2.cx(), sw2.cy(), 10, col);
+      float sx = card.right() - 252 + i * 46;
+      Rect hit(sx - 6, r2.cy() - 21, 42, 42);  // 42px hit target
+      Color col = t.dark ? t.accent_for_index(i).lighten(0.22f) : t.accent_for_index(i);
       bool sel = i == settings.accent_index;
-      if (sel) c->fill_ring(sw2.cx(), sw2.cy(), 14, 2.0f, col);
-      if (input.hovered(sw2.outset(4))) c->fill_ring(sw2.cx(), sw2.cy(), 12, 1.5f, col.with_alpha(0.5f));
-      if (click_in(sw2.outset(4))) settings.accent_index = i;
+      if (input.hovered(hit)) c->fill_circle(hit.cx(), hit.cy(), 19, col.with_alpha(0.16f));
+      c->fill_circle(hit.cx(), hit.cy(), 13, col);
+      c->fill_ring(hit.cx(), hit.cy(), 13, 1.4f, t.dark ? Color::rgba(0xFFFFFF, 0x80) : Color::rgba(0x1E3A24, 0x2E));
+      if (sel) {
+        c->fill_ring(hit.cx(), hit.cy(), 18, 2.4f, col);
+        draw_icon(c, Icon::Check, Rect(hit.cx() - 7, hit.cy() - 7, 14, 14),
+                  Color(255, 255, 255), 2.4f);
+      }
+      if (click_in(hit)) settings.accent_index = i;
     }
-    c->fill_rect(Rect(card.x + 20, card.y + 122, card.w - 40, 1), t.hairline);
-    Rect r3 = row("Animations", "Smooth button, toggle, and screen transitions.", 62);
-    Rect tr3(card.right() - 92, r3.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr3, settings.animations, input.hovered(tr3), true, "animations");
-    if (click_in(tr3) || (click_in(r3) && input.mouse.x < tr3.x - 8)) settings.animations = !settings.animations;
+    divider(card, card.y + 120);
+    toggle_row("Animations", "Smooth transitions, toggles and menus.", settings.animations,
+               "animations");
     y = card.bottom() + 20;
+  }
   }
 
   // --- Updates ------------------------------------------------------------
-  section_label("UPDATES");
+  if (section_visible("updates automatic checks frequency install pre-releases beta stable")) {
+  section_label("UPDATES", Icon::Download);
   {
-    float cardH = 64 + 64 + 58 + 58;
-    Rect card(x, y, w, cardH);
+    Rect card(x, y, w, 62 * 4);
     draw_card(c, t, card, radius::xl, false);
-    Rect r1 = row("Automatic checks", "Look for new versions in the background.", 64);
-    Rect tr1(card.right() - 92, r1.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr1, settings.auto_check, input.hovered(tr1), true, "auto_check");
-    if (click_in(tr1) || (click_in(r1) && input.mouse.x < tr1.x - 8)) settings.auto_check = !settings.auto_check;
-    c->fill_rect(Rect(card.x + 20, card.y + 64, card.w - 40, 1), t.hairline);
-
-    Rect r2 = row("Check frequency", "How often to scan automatically.", 64);
+    toggle_row("Automatic checks", "Look for new versions in the background.",
+               settings.auto_check, "auto_check");
+    divider(card, card.y + 62);
+    Rect r2 = row("Check frequency", "How often to check automatically.", 62);
     const int intervals[4] = {6, 12, 24, 168};
-    Rect seg(card.right() - 276, r2.cy() - 16, 256, 32);
+    Rect seg(card.right() - 292, r2.cy() - 20, 272, 40);
     std::string ilabels[4] = {"6h", "12h", "Daily", "Weekly"};
     int selInterval = 2, hoverInterval = -1;
     for (int i = 0; i < 4; ++i) {
@@ -806,72 +1249,136 @@ ViewResult draw_settings_view(Canvas* c, const UiFonts& fonts, const Theme& t, c
       if (click_in(cell)) settings.check_interval_hours = intervals[i];
     }
     draw_segmented(c, fonts, t, seg, ilabels, 4, selInterval, hoverInterval);
-    c->fill_rect(Rect(card.x + 20, card.y + 128, card.w - 40, 1), t.hairline);
-
-    Rect r3 = row("Install updates automatically", "Not available yet \u2014 NewLeaf opens official downloads.", 58);
-    Rect tr3(card.right() - 92, r3.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr3, false, false, false, "auto_update_all");  // not implemented yet
-    c->fill_rect(Rect(card.x + 20, card.y + 186, card.w - 40, 1), t.hairline);
-
-    Rect r4 = row("Include pre-releases", "Not available yet \u2014 version feeds are stable-only.", 58);
-    Rect tr4(card.right() - 92, r4.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr4, false, false, false, "include_prerelease");  // stable feeds only
-    y = card.bottom() + 22;
+    divider(card, card.y + 124);
+    toggle_row("Install updates automatically",
+               "Download the official installer and launch it for you.",
+               settings.auto_update_all, "auto_update_all");
+    divider(card, card.y + 186);
+    toggle_row("Include pre-releases",
+               "Check Chrome, Edge and Firefox Beta instead of Stable.",
+               settings.include_prerelease, "include_prerelease");
+    y = card.bottom() + 20;
+  }
   }
 
-  // --- Notifications ------------------------------------------------------
-  section_label("NOTIFICATIONS");
-  {
-    Rect card(x, y, w, 180);
+  // --- Package managers shortcut ------------------------------------------
+  if (section_visible("package managers winget scoop chocolatey npm pip cargo brew")) {
+    section_label("PACKAGE MANAGERS", Icon::Package);
+    Rect card(x, y, w, 62);
     draw_card(c, t, card, radius::xl, false);
-    Rect r1 = row("Desktop notifications", "Tell me when new updates are ready.", 64);
-    Rect tr1(card.right() - 92, r1.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr1, settings.notifications, input.hovered(tr1), true, "notifications");
-    if (click_in(tr1) || (click_in(r1) && input.mouse.x < tr1.x - 8)) settings.notifications = !settings.notifications;
-    c->fill_rect(Rect(card.x + 20, card.y + 64, card.w - 40, 1), t.hairline);
-    Rect rLaunch = row("Launch at login", "Start NewLeaf when you sign in.", 58);
-    Rect trLaunch(card.right() - 92, rLaunch.cy() - 15, 52, 30);
-    draw_toggle(c, t, trLaunch, settings.launch_at_login, input.hovered(trLaunch), true, "launch_at_login");
-    if (click_in(trLaunch) || (click_in(rLaunch) && input.mouse.x < trLaunch.x - 8))
-      settings.launch_at_login = !settings.launch_at_login;
-    c->fill_rect(Rect(card.x + 20, card.y + 122, card.w - 40, 1), t.hairline);
-    Rect r2 = row("Minimize to tray", "Not available yet \u2014 no tray icon on this build.", 58);
-    Rect tr2(card.right() - 92, r2.cy() - 15, 52, 30);
-    draw_toggle(c, t, tr2, false, false, false, "minimize_to_tray");  // no tray implementation yet
-    y = card.bottom() + 22;
+    Rect r = row("Package managers", "Enable sources and check them individually.", 62);
+    Rect btn(card.right() - 172, r.cy() - 20, 152, 40);
+    draw_button(c, fonts, t, btn, "Open managers", ButtonStyle::Secondary,
+                input.hovered(btn), input.hovered(btn) && input.down, Icon::ChevronRight, true,
+                true, radius::lg);
+    if (click_in(btn)) R.action = ViewAction::OpenManagers;
+    y = card.bottom() + 20;
+  }
+
+  // --- Notifications --------------------------------------------------------
+  if (section_visible("notifications toast summary silent failure success sticky dismiss")) {
+  section_label("NOTIFICATIONS", Icon::Bell);
+  {
+    Rect card(x, y, w, 62 * 7);
+    draw_card(c, t, card, radius::xl, false);
+    toggle_row("Desktop notifications", "Master switch for all notifications.",
+               settings.notifications, "notifications");
+    divider(card, card.y + 62);
+    toggle_row("Summary when finished", "In-app summary when a batch of updates finishes.",
+               settings.notify_summary, "notify_summary");
+    divider(card, card.y + 124);
+    toggle_row("Updates available", "Notify when new updates are found.",
+               settings.notify_updates, "notify_updates");
+    divider(card, card.y + 186);
+    toggle_row("Silent while running", "No OS notification while an operation is running.",
+               settings.notify_silent_running, "notify_silent_running");
+    divider(card, card.y + 248);
+    toggle_row("Notify on failure", "Tell me when something fails.",
+               settings.notify_failure, "notify_failure");
+    divider(card, card.y + 310);
+    toggle_row("Notify on success", "Tell me when installs and updates succeed.",
+               settings.notify_success, "notify_success");
+    divider(card, card.y + 372);
+    toggle_row("Keep until dismissed", "Update notifications stay on screen until you close them.",
+               settings.notify_sticky, "notify_sticky");
+    y = card.bottom() + 20;
+  }
+  }
+
+  // --- Behavior -------------------------------------------------------------
+  if (section_visible("behavior launch login tray minimize startup")) {
+  section_label("BEHAVIOR", Icon::Settings);
+  {
+    Rect card(x, y, w, 62 * 2);
+    draw_card(c, t, card, radius::xl, false);
+    toggle_row("Launch at login", "Start NewLeaf when you sign in.", settings.launch_at_login,
+               "launch_at_login");
+    divider(card, card.y + 62);
+#if defined(_WIN32)
+    toggle_row("Minimize to system tray",
+               "Tray icon with Open, Check and Quit. Click it to restore.",
+               settings.minimize_to_tray, "minimize_to_tray");
+#elif defined(__APPLE__)
+    toggle_row("Minimize to tray",
+               "Hides to the Dock instead of the taskbar area.",
+               settings.minimize_to_tray, "minimize_to_tray");
+#else
+    toggle_row("Minimize to tray",
+               "Minimizes out of the way; restore from your taskbar/dock.",
+               settings.minimize_to_tray, "minimize_to_tray");
+#endif
+    y = card.bottom() + 20;
+  }
   }
 
   // --- About --------------------------------------------------------------
-  section_label("ABOUT");
+  if (section_visible("about version license credits release notes data log folder")) {
+  section_label("ABOUT", Icon::Info);
   {
-    Rect card(x, y, w, 100);
+    Rect card(x, y, w, 176);
     draw_card(c, t, card, radius::xl, false);
-    Rect mark(card.x + 22, card.cy() - 22, 44, 44);
+    Rect mark(card.x + 22, card.y + 22, 52, 52);
     draw_logo(c, mark, t.accent, Color::rgb(0xFFFFFF));
-    c->draw_text_centered(fonts.pick(FontWeight::Bold), "NewLeaf", Rect(mark.right() + 16, card.y + 24, 240, 24),
-                          t.text_primary, FontWeight::Bold, type::heading, TextAlign::Left);
+    c->draw_text_centered(fonts.pick(FontWeight::Bold), "NewLeaf",
+                          Rect(mark.right() + 16, card.y + 24, 300, 26), t.text_primary,
+                          FontWeight::Bold, type::heading, TextAlign::Left);
     c->draw_text_centered(fonts.pick(FontWeight::Regular),
-                          std::string("Version ") + NL_VERSION + "  \u00B7  " + platform::os_name() +
-                              (sizeof(void*) == 8 ? " 64-bit" : " 32-bit"),
-                          Rect(mark.right() + 16, card.y + 50, 420, 20), t.text_tertiary,
+                          std::string("Version ") + NL_VERSION + "  ·  " + platform::os_name() +
+                              (sizeof(void*) == 8 ? " 64-bit" : " 32-bit") +
+                              "  ·  MIT License",
+                          Rect(mark.right() + 16, card.y + 52, card.w - 220, 20),
+                          t.text_secondary, FontWeight::Regular, type::caption, TextAlign::Left);
+    c->draw_text_centered(fonts.pick(FontWeight::Regular),
+                          "Honest software updater — checks Chrome, Edge and Firefox against "
+                          "official feeds. Credits: Inter font (SIL OFL), SDL2 (zlib), stb.",
+                          Rect(card.x + 22, card.y + 90, card.w - 44, 20), t.text_secondary,
                           FontWeight::Regular, type::caption, TextAlign::Left);
-    Rect link(card.right() - 178, card.cy() - 16, 158, 32);
-    draw_button(c, fonts, t, link, "View release notes", ButtonStyle::Ghost, input.hovered(link),
-                input.hovered(link) && input.down, Icon::External, true, true, radius::lg);
-    if (click_in(link)) R.action = ViewAction::OpenReleaseNotes;
-    y = card.bottom() + 28;
+    float bw = (card.w - 44 - 12) / 2.0f;
+    Rect notes(card.x + 22, card.y + 120, bw, 40);
+    draw_button(c, fonts, t, notes, "View release notes", ButtonStyle::Secondary,
+                input.hovered(notes), input.hovered(notes) && input.down, Icon::External, true,
+                true, radius::lg);
+    if (click_in(notes)) R.action = ViewAction::OpenReleaseNotes;
+    Rect folder(card.x + 22 + bw + 12, card.y + 120, bw, 40);
+    draw_button(c, fonts, t, folder, "Open data & log folder", ButtonStyle::Secondary,
+                input.hovered(folder), input.hovered(folder) && input.down, Icon::Folder, true,
+                true, radius::lg);
+    if (click_in(folder)) R.action = ViewAction::OpenDataFolder;
+    y = card.bottom() + 24;
+  }
   }
 
   float contentH = (y + state.scroll) - (content.y + 8);
   c->pop_clip();
 
-  // Scroll support.
   float maxScroll = std::max(0.0f, contentH - content.h + 16);
-  apply_scrollbar_drag(state.scroll, state.scrollbar_drag, Rect(content.x, content.y, content.w - 8, content.h),
-                       contentH, content.h, input);
+  apply_scrollbar_drag(state.scroll, state.scrollbar_drag,
+                       Rect(content.x, content.y, content.w - 8, content.h), contentH, content.h,
+                       input);
   if (input.wheel != 0.0f && input.hovered(content)) state.scroll -= input.wheel;
   state.scroll = clampf(state.scroll, 0.0f, maxScroll);
-  draw_scrollbar(c, t, Rect(content.x, content.y, content.w - 8, content.h), contentH, content.h, state.scroll);
+  draw_scrollbar(c, t, Rect(content.x, content.y, content.w - 8, content.h), contentH, content.h,
+                 state.scroll);
   R.content_height = contentH;
   (void)snap;
   return R;
