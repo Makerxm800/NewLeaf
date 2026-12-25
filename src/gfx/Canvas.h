@@ -110,6 +110,9 @@ class Canvas {
 
   // Plot a single pixel with source-over blending (respects nothing, caller clips).
   void plot(int x, int y, Color c);
+  // Bilinear-blit an RGBA image (row-major, 4 bytes/px) into a logical rect,
+  // clipped to the current clip and rounded corners. Used for real app icons.
+  void draw_image(const Rect& r, const uint8_t* rgba, int iw, int ih, float radius = 0.0f);
   int dev_width() const { return w_; }
   int dev_height() const { return h_; }
 

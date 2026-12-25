@@ -143,25 +143,100 @@ struct RoundRectSDF {
 void Canvas::raster_round_rect(const Rect& r, const Corners& corners, const Gradient* g, Color c) {
   Rect rr = r.intersect(clip_);
   if (rr.empty()) return;
-  int x0 = int(std::floor(rr.x)), x1 = int(std::ceil(rr.right()));
-  int y0 = int(std::floor(rr.y)), y1 = int(std::ceil(rr.bottom()));
-  x0 = clampi(x0, 0, w_); x1 = clampi(x1, 0, w_);
-  y0 = clampi(y0, 0, h_); y1 = clampi(y1, 0, h_);
-
+  int x0 = clampi(int(std::floor(rr.x)), 0, w_), x1 = clampi(int(std::ceil(rr.right())), 0, w_);
+  int y0 = clampi(int(std::floor(rr.y)), 0, h_), y1 = clampi(int(std::ceil(rr.bottom())), 0, h_);
   RoundRectSDF sdf{r, corners};
+  const float max_rad = std::max(std::max(corners.tl, corners.tr), std::max(corners.bl, corners.br));
   for (int y = y0; y < y1; ++y) {
     float fy = float(y) + 0.5f;
+    Color col = c;
+    if (g) {
+      float tt = clampf((fy - r.y) / std::max(1.0f, r.h), 0.0f, 1.0f);
+      col = g->top.mix(g->bottom, tt);
+    }
+    if (col.a == 0) continue;
+    // Fast interior span: rows away from the top/bottom corner bands are
+    // fully covered between the side insets, so fill them directly instead
+    // of evaluating an SDF+sqrt per pixel. The old per-pixel path made every
+    // full-screen fill (sidebar, cards, hero, transition veil) cost millions
+    // of sqrt calls per frame -- the click "freeze/glitch" on low-end PCs.
+    bool mid_row = fy > r.y + max_rad && fy < r.bottom() - max_rad;
+    if (mid_row) {
+      int ix0 = clampi(int(std::ceil(r.x)), x0, x1);
+      int ix1 = clampi(int(std::floor(r.right())), x0, x1);
+      if (col.a == 255) {
+        uint32_t packed = pack_color(col);
+        uint32_t* row = &px_[y * stride_];
+        for (int x = ix0; x < ix1; ++x) row[x] = packed;
+      } else {
+        blend_span(y, ix0, ix1, col);
+      }
+      // Edge pixels still get analytic AA.
+      for (int x = x0; x < ix0; ++x) {
+        float cov = clampf(0.5f - sdf.distance(float(x) + 0.5f, fy), 0.0f, 1.0f);
+        if (cov > 0.0f) blend_pixel(x, y, scale_alpha(col, cov));
+      }
+      for (int x = ix1; x < x1; ++x) {
+        float cov = clampf(0.5f - sdf.distance(float(x) + 0.5f, fy), 0.0f, 1.0f);
+        if (cov > 0.0f) blend_pixel(x, y, scale_alpha(col, cov));
+      }
+      continue;
+    }
     for (int x = x0; x < x1; ++x) {
       float fx = float(x) + 0.5f;
       float d = sdf.distance(fx, fy);
       float coverage = clampf(0.5f - d, 0.0f, 1.0f);
       if (coverage <= 0.0f) continue;
-      Color col = c;
-      if (g) {
-        float t = clampf((fy - r.y) / std::max(1.0f, r.h), 0.0f, 1.0f);
-        col = g->top.mix(g->bottom, t);
-      }
       blend_pixel(x, y, scale_alpha(col, coverage));
+    }
+  }
+}
+
+void Canvas::draw_image(const Rect& in, const uint8_t* rgba, int iw, int ih, float radius) {
+  if (!rgba || iw <= 0 || ih <= 0) return;
+  Rect r = sx(in);
+  float rad = radius * scale_;
+  Rect rr = r.intersect(clip_);
+  if (rr.empty()) return;
+  int x0 = clampi(int(std::floor(rr.x)), 0, w_), x1 = clampi(int(std::ceil(rr.right())), 0, w_);
+  int y0 = clampi(int(std::floor(rr.y)), 0, h_), y1 = clampi(int(std::ceil(rr.bottom())), 0, h_);
+  RoundRectSDF sdf{r, Corners(rad)};
+  for (int y = y0; y < y1; ++y) {
+    float v = (float(y) + 0.5f - r.y) / std::max(1.0f, r.h) * float(ih) - 0.5f;
+    int sy0 = clampi(int(std::floor(v)), 0, ih - 1);
+    int sy1 = std::min(ih - 1, sy0 + 1);
+    float fy = clampf(v - float(sy0), 0.0f, 1.0f);
+    for (int x = x0; x < x1; ++x) {
+      float cov = 1.0f;
+      if (rad > 0.5f) {
+        cov = clampf(0.5f - sdf.distance(float(x) + 0.5f, float(y) + 0.5f), 0.0f, 1.0f);
+        if (cov <= 0.0f) continue;
+      }
+      float u = (float(x) + 0.5f - r.x) / std::max(1.0f, r.w) * float(iw) - 0.5f;
+      int sx0 = clampi(int(std::floor(u)), 0, iw - 1);
+      int sx1 = std::min(iw - 1, sx0 + 1);
+      float fx = clampf(u - float(sx0), 0.0f, 1.0f);
+      float acc[4] = {0, 0, 0, 0};
+      const int xs[2] = {sx0, sx1};
+      const int ys[2] = {sy0, sy1};
+      const float wx[2] = {1.0f - fx, fx};
+      const float wy[2] = {1.0f - fy, fy};
+      for (int j = 0; j < 2; ++j)
+        for (int i = 0; i < 2; ++i) {
+          const uint8_t* px = &rgba[(size_t(ys[j]) * iw + xs[i]) * 4];
+          float wgt = wx[i] * wy[j];
+          // Premultiply by alpha so transparent edges don't bleed black.
+          float a = float(px[3]) / 255.0f;
+          acc[0] += float(px[0]) * a * wgt;
+          acc[1] += float(px[1]) * a * wgt;
+          acc[2] += float(px[2]) * a * wgt;
+          acc[3] += float(px[3]) * wgt;
+        }
+      if (acc[3] < 1.0f) continue;
+      float un = 255.0f / acc[3];
+      Color col(uint8_t(clampf(acc[0] * un, 0, 255)), uint8_t(clampf(acc[1] * un, 0, 255)),
+                uint8_t(clampf(acc[2] * un, 0, 255)), uint8_t(clampf(acc[3] * cov, 0, 255)));
+      blend_pixel(x, y, col);
     }
   }
 }
@@ -277,14 +352,27 @@ void Canvas::stroke_round_rect(const Rect& in, const Corners& inCorners, float t
   int y0 = clampi(int(std::floor(rr.y)) - 1, 0, h_), y1 = clampi(int(std::ceil(rr.bottom())) + 1, 0, h_);
   RoundRectSDF sdf{r, corners};
   float half = thickness * 0.5f;
+  float band = thickness + 2.0f;
   for (int y = y0; y < y1; ++y) {
     float fy = float(y) + 0.5f;
-    for (int x = x0; x < x1; ++x) {
-      float fx = float(x) + 0.5f;
-      float d = std::fabs(sdf.distance(fx, fy) + half) - half; // stroke centred inside
-      float cov = clampf(0.5f - d, 0.0f, 1.0f);
-      if (cov > 0.0f) blend_pixel(x, y, scale_alpha(c, cov));
+    // Only the border band can be covered; skip the interior span entirely
+    // (stroking a full-screen card used to SDF every interior pixel).
+    bool mid_row = fy > r.y + band && fy < r.bottom() - band;
+    int spans[2][2] = {{x0, x1}, {0, 0}};
+    int nspans = 1;
+    if (mid_row) {
+      spans[0][1] = clampi(int(r.x + band) + 1, x0, x1);
+      spans[1][0] = clampi(int(r.right() - band) - 1, x0, x1);
+      spans[1][1] = x1;
+      nspans = 2;
     }
+    for (int s = 0; s < nspans; ++s)
+      for (int x = spans[s][0]; x < spans[s][1]; ++x) {
+        float fx = float(x) + 0.5f;
+        float d = std::fabs(sdf.distance(fx, fy) + half) - half; // stroke centred inside
+        float cov = clampf(0.5f - d, 0.0f, 1.0f);
+        if (cov > 0.0f) blend_pixel(x, y, scale_alpha(c, cov));
+      }
   }
 }
 
@@ -309,6 +397,7 @@ void Canvas::drop_shadow(const Rect& in, const Corners& inCorners, Color c, floa
     for (int x = x0; x < x1; ++x) {
       float fx = float(x) + 0.5f;
       float d = sdf.distance(fx, fy);
+      if (d < -blur) continue;  // deep interior: shadow fully hidden under card
       // Smoothstep falloff outside the shape.
       float t = clampf(0.5f - d * invBlur, 0.0f, 1.0f);
       float cov = t * t * (3.0f - 2.0f * t);

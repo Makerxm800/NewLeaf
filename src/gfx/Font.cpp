@@ -236,19 +236,31 @@ void Font::draw_text(Canvas* canvas, const std::string& inUtf8, float inX, float
         int x1 = std::min(canvas->width(), int(std::ceil(vis.right())));
         float invW = 1.0f / std::max(1.0f, dstW);
         float invH = 1.0f / std::max(1.0f, dstH);
+        // Box-filter the 3x-supersampled glyph: average every atlas pixel
+        // under the destination pixel. The old nearest-neighbour sample kept
+        // 1 of ~9 coverage values, which is why text looked thin and dim.
+        float stepX = float(g->w) * invW;
+        float stepY = float(g->h) * invH;
         for (int py = y0; py < y1; ++py) {
-          float v = (float(py) + 0.5f - dstY) * invH;
-          if (v < 0.0f) v = 0.0f;
-          int ay = g->atlasY + std::min(g->h - 1, int(v * float(g->h)));
-          const uint8_t* arow = &impl_->atlas.pixels[size_t(ay) * size_t(impl_->atlas.width)];
+          float v0 = (float(py) - dstY) * invH * float(g->h);
+          int ay0 = clampi(int(std::floor(v0)), 0, g->h - 1);
+          int ay1 = clampi(int(std::ceil(v0 + stepY)), ay0 + 1, g->h);
           for (int px = x0; px < x1; ++px) {
-            float u = (float(px) + 0.5f - dstX) * invW;
-            if (u < 0.0f) u = 0.0f;
-            int ax = g->atlasX + std::min(g->w - 1, int(u * float(g->w)));
-            uint8_t cov = arow[ax];
+            float u0 = (float(px) - dstX) * invW * float(g->w);
+            int ax0 = clampi(int(std::floor(u0)), 0, g->w - 1);
+            int ax1 = clampi(int(std::ceil(u0 + stepX)), ax0 + 1, g->w);
+            uint32_t sum = 0;
+            for (int ay = ay0; ay < ay1; ++ay) {
+              const uint8_t* arow = &impl_->atlas.pixels[size_t(g->atlasY + ay) * size_t(impl_->atlas.width) + g->atlasX];
+              for (int ax = ax0; ax < ax1; ++ax) sum += arow[ax];
+            }
+            uint32_t n = uint32_t((ax1 - ax0) * (ay1 - ay0));
+            uint32_t cov = n ? (sum + n / 2) / n : 0;
             if (!cov) continue;
+            // Slight gamma lift: linear coverage reads thinner than intended.
+            cov = std::min(255u, cov + cov / 8);
             Color cc = color;
-            cc.a = uint8_t((uint32_t(cov) * uint32_t(cc.a) + 127u) / 255u);
+            cc.a = uint8_t((cov * uint32_t(cc.a) + 127u) / 255u);
             canvas->plot(px, py, cc);
           }
         }
