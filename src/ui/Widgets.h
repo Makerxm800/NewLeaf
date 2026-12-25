@@ -87,7 +87,8 @@ int draw_segmented(Canvas* c, const UiFonts& fonts, const Theme& theme, const Re
 
 // A search field. `text` is displayed; returns whether it is focused/clicked.
 bool draw_search_field(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
-                       const std::string& text, bool focused, bool hover, bool has_query);
+                       const std::string& text, bool focused, bool hover, bool has_query,
+                       const std::string& placeholder = "Search apps");
 
 // A small status pill (e.g. "3 updates", "Up to date").
 void draw_badge(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color bg, Color fg,
@@ -99,6 +100,14 @@ void draw_progress(Canvas* c, const Theme& theme, const Rect& box, float t, Colo
 
 // A section label (small, uppercase, tracked).
 void draw_section_label(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color color);
+
+// Draw the app's real icon when available, else the initial-tile fallback.
+struct InstalledApp;
+void draw_app_icon(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
+                   const InstalledApp& app, float radius = 10.0f);
+void draw_app_icon_by_id(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
+                         const std::string& app_id, const std::string& name,
+                         const std::string& glyph, float radius = 10.0f);
 
 // Draw a colored initial "app icon" tile with the app's fallback glyph.
 void draw_app_tile(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box, const std::string& glyph,

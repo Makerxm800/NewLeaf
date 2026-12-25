@@ -94,10 +94,10 @@ namespace type {
 constexpr float display = 28;
 constexpr float title = 20;
 constexpr float heading = 17;
-constexpr float body = 14;
-constexpr float label = 13;
-constexpr float caption = 12;
-constexpr float micro = 11;
+constexpr float body = 14.5f;
+constexpr float label = 13.5f;
+constexpr float caption = 12.5f;
+constexpr float micro = 11.5f;
 } // namespace type
 
 } // namespace nl
