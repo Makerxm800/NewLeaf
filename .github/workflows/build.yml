@@ -197,7 +197,8 @@ jobs:
           files: |
             artifacts/NewLeaf-Windows-x64/NewLeaf-Windows-x64.exe
             artifacts/NewLeaf-Windows-x86/NewLeaf-Windows-x86.exe
-            artifacts/NewLeaf-macOS-universal/NewLeaf-macOS.zip
+            artifacts/NewLeaf-macOS-arm64/NewLeaf-macOS-arm64.zip
+            artifacts/NewLeaf-macOS-x64/NewLeaf-macOS-x64.zip
             artifacts/NewLeaf-Linux-x64/NewLeaf-Linux-x64.tar.gz
           # Never auto-generated notes (they add @mention sections).
           generate_release_notes: false
