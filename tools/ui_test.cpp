@@ -5,7 +5,9 @@
 // display server required.
 #include "app/Model.h"
 #include "gfx/Canvas.h"
+#include "app/Managers.h"
 #include "platform/Platform.h"
+#include "ui/AppIcons.h"
 #include "ui/App.h"
 
 #include <cmath>
@@ -65,48 +67,67 @@ int main() {
 
   frame(app, c);
 
-  std::printf("navigation\n");
-  // Click the "Installed" nav row using the sidebar layout the app produced.
+  std::printf("navigation (renamed tabs)\n");
   nl::Rect installed = app.sidebar().nav_items[1];
   click(app, c, installed.cx(), installed.cy());
-  CHECK(app.chrome().active == nl::Screen::Installed, "sidebar switches to Installed");
-
-  nl::Rect history = app.sidebar().nav_items[2];
+  CHECK(app.chrome().active == nl::Screen::Installed, "sidebar switches to My apps");
+  nl::Rect discover = app.sidebar().nav_items[2];
+  click(app, c, discover.cx(), discover.cy());
+  CHECK(app.chrome().active == nl::Screen::Discover, "sidebar switches to Discover");
+  nl::Rect managers = app.sidebar().nav_items[3];
+  click(app, c, managers.cx(), managers.cy());
+  CHECK(app.chrome().active == nl::Screen::Managers, "sidebar switches to Package managers");
+  nl::Rect history = app.sidebar().nav_items[4];
   click(app, c, history.cx(), history.cy());
-  CHECK(app.chrome().active == nl::Screen::History, "sidebar switches to History");
+  CHECK(app.chrome().active == nl::Screen::History, "sidebar switches to Activity");
 
-  nl::Rect settings = app.sidebar().nav_items[3];
-  click(app, c, settings.cx(), settings.cy());
-  CHECK(app.chrome().active == nl::Screen::Settings, "sidebar switches to Settings");
-
-  std::printf("accent swatch + topbar theme toggle\n");
-  // The topbar sun/moon button toggles Light/Dark.
-  const nl::TopBarLayout& topbar = app.topbar();
-  nl::Rect themeBtn = topbar.theme_button;
-  nl::ThemeMode beforeTheme = app.theme_mode();
-  click(app, c, themeBtn.cx(), themeBtn.cy());
-  CHECK(app.theme_mode() != beforeTheme, "topbar theme button toggles theme mode");
-  app.set_theme_mode(nl::ThemeMode::Light);  // leave deterministic for the rest
+  std::printf("settings gear popup + toggles\n");
   frame(app, c);
-  // Click the blue accent swatch (index 1), wherever the Appearance card puts it.
-  click(app, c, 885.0f, 187.0f);
-  CHECK(app.engine().settings().accent_index == 1, "clicking an accent swatch selects it");
-  click(app, c, 885.0f, 187.0f);  // click again to toggle back? no — no-op for same index
-  CHECK(true, "swatch clicks are stable");
+  nl::Rect gear = app.topbar().settings_button;
+  CHECK(gear.w >= 40 && gear.h >= 40, "gear button is a comfortable 40px target");
+  click(app, c, gear.cx(), gear.cy());
+  for (int i = 0; i < 20; ++i) frame(app, c);
+  CHECK(app.settings_open(), "gear opens settings popup");
+  // Toggle Animations row inside popup (first card, third row).
+  bool anim_before = app.engine().settings().animations;
+  click(app, c, 590.0f, 377.0f);
+  CHECK(app.engine().settings().animations != anim_before, "animations toggle flips");
+  click(app, c, 590.0f, 377.0f);
+  CHECK(app.engine().settings().animations == anim_before, "animations toggle flips back");
+  // Click outside closes.
+  click(app, c, 60.0f, 700.0f);
+  CHECK(!app.settings_open(), "click outside closes settings popup");
+  for (int i = 0; i < 20; ++i) frame(app, c);
 
+  std::printf("sort dropdown\n");
   nl::Rect updates = app.sidebar().nav_items[0];
   click(app, c, updates.cx(), updates.cy());
-  CHECK(app.chrome().active == nl::Screen::Updates, "sidebar switches back to Updates");
+  frame(app, c);
+  // Sort button top-right of list header area.
+  click(app, c, 1010.0f, 60 + 8 + 106 + 14 + 58 + 16 + 21);
+  for (int i = 0; i < 10; ++i) frame(app, c);
+  CHECK(app.updates_state().sort_open, "sort button opens dropdown menu");
+  // Click "Name (Z-A)" item (third).
+  float menu_top = 60 + 8 + 106 + 14 + 58 + 16 + 42 + 8;
+  click(app, c, 1000.0f, menu_top + 6 + 42 * 2 + 21);
+  CHECK(app.engine().settings().sort_mode == 2, "sort choice applies and persists in settings");
+  CHECK(!app.updates_state().sort_open, "sort menu closes after choosing");
 
   std::printf("ignore toggle\n");
-  const char* target = "7-Zip";
+  {
+    nl::Settings s = app.engine().settings();
+    s.sort_mode = 0;
+    app.engine().commit_settings(s);
+    frame(app, c);
+  }
+  const char* target = "Docker Desktop";
   bool before = false;
   for (const auto& a : app.engine().snapshot().apps)
     if (a.name == target) before = a.is_ignored;
 
   // Ignore "x" geometry: topbar 60 + pad 8 + hero 106 + gap 14 + stats 58
   // + gap 16 + tabs 34 + gap 14 + card header 38; row height 68.
-  float rowY = 60 + 8 + 106 + 14 + 58 + 16 + 34 + 14 + 38;
+  float rowY = 60 + 8 + 106 + 14 + 58 + 16 + 42 + 14 + 38;
   float listRight = W - 28 - 12;
   float ignoreX = listRight - 6 - 44 + 14;
   float ignoreY = rowY + 34;
@@ -189,6 +210,151 @@ int main() {
     CHECK(reader3.auto_check_due(2000000000), "auto-check is due when never scanned");
     unset_env("NEWLEAF_CONFIG_DIR");
   }
+
+  std::printf("manager parsers (fixtures)\n");
+  {
+    auto wg = nl::parse_winget_upgrade(
+        "Name            Id                  Version    Available  Source\n"
+        "----------------------------------------------------------------\n"
+        "Git             Git.Git             2.43.0     2.44.0     winget\n"
+        "Node.js         OpenJS.NodeJS       20.11.0    21.7.1     winget\n");
+    CHECK(wg.size() == 2 && wg[0].id == "Git.Git" && wg[0].latest_version == "2.44.0",
+          "winget upgrade table parses");
+    auto sc = nl::parse_scoop_status("git: 2.43.0 -> 2.44.0\n");
+    CHECK(sc.size() == 1 && sc[0].latest_version == "2.44.0", "scoop status parses");
+    auto ch = nl::parse_choco_outdated("git|2.43.0|2.44.0|false\n");
+    CHECK(ch.size() == 1 && ch[0].installed_version == "2.43.0", "choco outdated parses");
+    auto npm = nl::parse_npm_outdated(
+        "{\"typescript\":{\"current\":\"5.0.0\",\"wanted\":\"5.1.0\",\"latest\":\"5.2.0\"}}");
+    CHECK(npm.size() == 1 && npm[0].name == "typescript" &&
+              npm[0].latest_version == "5.2.0",
+          "npm outdated json parses");
+    auto pip = nl::parse_pip_outdated(
+        "[{\"name\":\"requests\",\"version\":\"2.31.0\",\"latest_version\":\"2.32.0\"}]");
+    CHECK(pip.size() == 1 && pip[0].latest_version == "2.32.0", "pip outdated json parses");
+    auto brew = nl::parse_brew_outdated("git (2.43.0) < 2.44.0\n");
+    CHECK(brew.size() == 1 && brew[0].installed_version == "2.43.0", "brew outdated parses");
+    auto fp = nl::parse_flatpak_updates("Firefox\torg.mozilla.firefox\t123.0\n");
+    CHECK(fp.size() == 1 && fp[0].id == "org.mozilla.firefox", "flatpak updates parse");
+    auto dn = nl::parse_dotnet_tools("Package Id      Version      Commands\n"
+                                     "------------------------------------\n"
+                                     "dotnet-ef       8.0.0        dotnet-ef\n");
+    CHECK(dn.size() == 1 && dn[0].id == "dotnet-ef", "dotnet tool list parses");
+    auto cg = nl::parse_cargo_list("ripgrep v14.1.0:\n    rg\n");
+    CHECK(cg.size() == 1 && cg[0].installed_version == "14.1.0", "cargo list parses");
+    CHECK(!nl::valid_package_id("a; rm -rf /"), "shell metacharacters rejected in package id");
+    CHECK(nl::valid_package_id("Git.Git"), "normal package id accepted");
+  }
+
+  std::printf("bundle round-trip\n");
+  {
+    std::vector<nl::ManagerPackage> pkgs = {{"winget", "Git.Git", "Git", "2.43.0", "", ""},
+                                            {"npm", "typescript", "typescript", "5.0.0", "", ""}};
+    std::string json = nl::bundle_export(pkgs);
+    std::vector<nl::ManagerPackage> back;
+    std::string err;
+    CHECK(nl::bundle_import(json, &back, &err) && back.size() == 2 &&
+              back[1].manager_id == "npm",
+          "bundle export/import round-trips");
+    CHECK(!nl::bundle_import("{}", &back, &err), "non-bundle rejected");
+  }
+
+  std::printf("icon decode (ICO BMP + PNG entry)\n");
+  {
+    // 1x1 32bpp ICO.
+    std::vector<uint8_t> ico;
+    auto put16 = [&](uint16_t v) { ico.push_back(v & 0xFF); ico.push_back(v >> 8); };
+    auto put32 = [&](uint32_t v) {
+      for (int i = 0; i < 4; ++i) ico.push_back((v >> (8 * i)) & 0xFF);
+    };
+    put16(0); put16(1); put16(1);
+    ico.push_back(1); ico.push_back(1); ico.push_back(0); ico.push_back(0);
+    put16(1); put16(32); put32(40 + 4 + 4); put32(6 + 16);
+    put32(40); put32(1); put32(2); put16(1); put16(32); put32(0); put32(4);
+    put32(0); put32(0); put32(0); put32(0);
+    ico.insert(ico.end(), {0, 0, 255, 255});  // BGRA red opaque
+    ico.insert(ico.end(), {0, 0, 0, 0});      // AND mask row
+    auto img = nl::app_icons::decode_ico(ico.data(), ico.size());
+    CHECK(img && img->w == 1 && img->rgba[0] == 255 && img->rgba[3] == 255,
+          "ICO BMP entry decodes with alpha");
+    CHECK(!nl::app_icons::decode_ico(ico.data(), 4), "truncated ICO rejected");
+  }
+
+  std::printf("job debounce + manager/notification settings\n");
+  {
+    nl::UpdateEngine engine;
+    engine.scan(true);
+    engine.scan(true);
+    engine.check_all();
+    CHECK(engine.pending_jobs() <= 1, "repeated scan clicks queue at most one job");
+    nl::Settings s;
+    s.set_manager_enabled("winget", false);
+    CHECK(!s.manager_enabled("winget") && s.manager_enabled("npm"),
+          "manager disable list works");
+    s.set_manager_enabled("winget", true);
+    CHECK(s.manager_enabled("winget"), "manager re-enable works");
+    set_env("NEWLEAF_CONFIG_DIR", "/tmp/newleaf-ui-test-config2");
+    nl::UpdateEngine writer;
+    writer.set_persistence_enabled(true);
+    nl::Settings saved = writer.settings();
+    saved.auto_update_all = true;
+    saved.include_prerelease = true;
+    saved.minimize_to_tray = true;
+    saved.notify_sticky = true;
+    saved.notify_silent_running = true;
+    saved.disabled_managers = "choco";
+    writer.commit_settings(saved);
+    nl::UpdateEngine reader;
+    reader.set_persistence_enabled(true);
+    reader.load_state();
+    CHECK(reader.settings().auto_update_all && reader.settings().include_prerelease &&
+              reader.settings().minimize_to_tray && reader.settings().notify_sticky &&
+              reader.settings().notify_silent_running &&
+              !reader.settings().manager_enabled("choco"),
+          "new toggles persist");
+    unset_env("NEWLEAF_CONFIG_DIR");
+  }
+
+  std::printf("beta feed selection\n");
+  {
+    nl::InstalledApp chrome;
+    chrome.name = "Google Chrome";
+    auto stable = nl::platform::feed_info(chrome, false);
+    auto beta = nl::platform::feed_info(chrome, true);
+    CHECK(stable.known_feed && stable.channel == "Stable" && beta.channel == "Beta" &&
+              stable.installer_url != beta.installer_url,
+          "chrome stable/beta feeds differ");
+    nl::InstalledApp unknown;
+    unknown.name = "Some Random App";
+    CHECK(!nl::platform::feed_info(unknown, false).known_feed,
+          "unknown app has no feed (honest Unknown)");
+    const char* feed =
+        "[{\"Product\":\"Beta\",\"Releases\":[{\"Platform\":\"Windows\","
+        "\"Architecture\":\"x64\",\"ProductVersion\":\"160.0.1.0\","
+        "\"Artifacts\":[{\"Location\":\"https://example.com/edge-beta.msi\"}]}]},"
+        "{\"Product\":\"Stable\",\"Releases\":[{\"Platform\":\"Windows\","
+        "\"Architecture\":\"x64\",\"ProductVersion\":\"159.0.1.0\"}]}]";
+    CHECK(nl::platform::parse_edge_version(feed, "Beta", "Windows", "x64") == "160.0.1.0",
+          "edge beta channel parses");
+    CHECK(nl::platform::parse_edge_artifact_url(feed, "Beta", "Windows", "x64") ==
+              "https://example.com/edge-beta.msi",
+          "edge artifact installer url parses");
+  }
+
+  std::printf("clicks at 125%% and 150%% scale\n");
+  for (float sc : {1.25f, 1.5f}) {
+    nl::Canvas scaled;
+    scaled.resize(int(1180 * sc), int(760 * sc));
+    scaled.set_scale(sc);
+    frame(app, scaled);
+    nl::Rect nav = app.sidebar().nav_items[1];
+    click(app, scaled, nav.cx(), nav.cy());
+    CHECK(app.chrome().active == nl::Screen::Installed,
+          sc == 1.25f ? "nav click works at 125%" : "nav click works at 150%");
+    nl::Rect nav0 = app.sidebar().nav_items[0];
+    click(app, scaled, nav0.cx(), nav0.cy());
+  }
+  frame(app, c);
 
   std::printf("tiny window (layout stress)\n");
   c.resize(int(900 * scale), int(620 * scale));
