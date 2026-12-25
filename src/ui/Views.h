@@ -18,10 +18,13 @@ namespace nl {
 struct UpdateListState {
   float scroll = 0.0f;
   int hover_row = -1;
-  int hover_action = -1; // -1 none, 0 primary action, 1 ignore, 2 more
-  bool sort_by_size = false;
-  int filter = 0; // 0 all, 1 available, 2 ignored
+  int hover_action = -1;
+  int sort_mode = 0;  // mirrors Settings.sort_mode
+  bool sort_open = false;
+  float sort_anim = 0.0f;
+  int filter = 0; // 0 all apps, 1 updates available, 2 ignored
   bool scrollbar_drag = false;
+  bool sort_changed = false;  // App persists sort_mode when set
 };
 
 struct InstalledViewState {
@@ -41,8 +44,21 @@ struct HistoryViewState {
   bool scrollbar_drag = false;
 };
 
+struct ManagersViewState {
+  float scroll = 0.0f;
+  std::string detail_id;  // manager detail popup
+  bool scrollbar_drag = false;
+};
+
+struct DiscoverViewState {
+  float scroll = 0.0f;
+  bool scrollbar_drag = false;
+};
+
 struct SettingsViewState {
   float scroll = 0.0f;
+  std::string query;
+  bool search_focused = false;
   int hover_row = -1;
   int hover_control = -1;
   int hover_interval = -1;
@@ -59,6 +75,14 @@ enum class ViewAction {
   IgnoreToggle,
   OpenApp,
   OpenReleaseNotes,
+  OpenDataFolder,
+  ToggleManager,
+  CheckManager,
+  ManagerDocs,
+  InstallPackage,
+  ExportBundle,
+  ImportBundle,
+  OpenManagers,
   ClearHistory,
   Navigate,
 };
@@ -129,6 +153,7 @@ inline void apply_scrollbar_drag(float& scroll, bool& dragging, const Rect& trac
 struct ViewResult {
   ViewAction action = ViewAction::None;
   std::string app_id;
+  std::string extra;  // package name / manager id payload
   Screen navigate_to = Screen::Updates;
   float content_height = 0.0f;
   Rect scrollbar;
@@ -149,6 +174,15 @@ ViewResult draw_installed_view(Canvas* c, const UiFonts& fonts, const Theme& t, 
 // --- History ----------------------------------------------------------------
 ViewResult draw_history_view(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& content,
                              const AppSnapshot& snap, HistoryViewState& state, InputState& input);
+
+// --- Package managers -------------------------------------------------------
+ViewResult draw_managers_view(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& content,
+                              const AppSnapshot& snap, ManagersViewState& state, InputState& input);
+
+// --- Discover ---------------------------------------------------------------
+ViewResult draw_discover_view(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& content,
+                              const AppSnapshot& snap, DiscoverViewState& state,
+                              const std::string& search, InputState& input);
 
 // --- Settings ---------------------------------------------------------------
 ViewResult draw_settings_view(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& content,

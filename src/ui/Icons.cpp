@@ -94,7 +94,18 @@ void draw_icon(Canvas* c, Icon icon, const Rect& box, Color color, float stroke)
       line(c, k, 0.5f, 0.52f, 0.63f, 0.6f, color, th);
       break;
     }
-    case Icon::Settings: case Icon::Sliders: {
+    case Icon::Settings: {
+      // Real gear: 8 teeth + hub ring.
+      for (int i = 0; i < 8; ++i) {
+        float a = float(i) * kPi / 4.0f;
+        line(c, k, 0.5f + std::cos(a) * 0.27f, 0.5f + std::sin(a) * 0.27f,
+             0.5f + std::cos(a) * 0.40f, 0.5f + std::sin(a) * 0.40f, color, th * 1.5f);
+      }
+      arc(c, k, 0.5f, 0.5f, 0.27f, 0, 2 * kPi, color, th, 30);
+      arc(c, k, 0.5f, 0.5f, 0.115f, 0, 2 * kPi, color, th, 22);
+      break;
+    }
+    case Icon::Sliders: {
       line(c, k, 0.2f, 0.3f, 0.8f, 0.3f, color, th);
       line(c, k, 0.2f, 0.5f, 0.8f, 0.5f, color, th);
       line(c, k, 0.2f, 0.7f, 0.8f, 0.7f, color, th);

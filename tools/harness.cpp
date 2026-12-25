@@ -9,7 +9,9 @@
 #include "app/Model.h"
 #include "gfx/Canvas.h"
 #include "gfx/Font.h"
+#include "app/Managers.h"
 #include "ui/App.h"
+#include "ui/AppIcons.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../third_party/stb/stb_image_write.h"
@@ -53,23 +55,63 @@ int main(int argc, char** argv) {
     e.success = (i != 4);
     snap.history.push_back(e);
   }
+  // Sample real-icon rendering + manager/discover demo data.
+  for (const auto& a : snap.apps) nl::app_icons::set_sample_icon(a.id, a.name);
+  snap.managers = nl::manager_catalog();
+  for (size_t i = 0; i < snap.managers.size(); ++i) {
+    auto& m = snap.managers[i];
+    m.last_check = std::time(nullptr) - 600;
+    if (i % 5 == 3) { m.state = nl::ManagerState::NotFound; }
+    else if (i % 7 == 5) { m.state = nl::ManagerState::Failed; m.error = "probe timed out"; }
+    else if (i % 6 == 4) { m.enabled = false; m.state = nl::ManagerState::Disabled; }
+    else {
+      m.state = nl::ManagerState::Ready;
+      m.version = "1." + std::to_string(i + 2) + ".0";
+      m.path = "/usr/bin/" + m.id;
+      m.package_count = int(i % 4);
+    }
+  }
+  const char* disc_names[] = {"ripgrep", "fd", "bat", "jq", "fzf", "htop", "neovim", "lazygit"};
+  for (int i = 0; i < 8; ++i) {
+    nl::ManagerPackage pkg;
+    pkg.manager_id = snap.managers[size_t(i) % snap.managers.size()].id;
+    pkg.id = pkg.name = disc_names[i];
+    pkg.latest_version = "1." + std::to_string(i + 1) + ".0";
+    pkg.description = "Fast, friendly command-line tool";
+    snap.discover.push_back(pkg);
+  }
+  snap.discover_query = "tools";
   app.engine().set_snapshot_for_test(snap);  // demo data: harness only, never a real scan
 
   nl::Canvas canvas;
   canvas.resize(int(w * scale), int(h * scale));
   canvas.set_scale(scale);
 
-  nl::Screen screens[] = {nl::Screen::Updates, nl::Screen::Installed, nl::Screen::History, nl::Screen::Settings};
-  const char* names[] = {"updates", "installed", "history", "settings"};
-
-  for (int i = 0; i < 4; ++i) {
-    if (!only.empty() && only != names[i]) continue;
-    app.set_screen(screens[i]);
+  struct Shot { const char* name; nl::Screen screen; };
+  Shot shots[] = {{"updates", nl::Screen::Updates},
+                  {"installed", nl::Screen::Installed},
+                  {"discover", nl::Screen::Discover},
+                  {"managers", nl::Screen::Managers},
+                  {"history", nl::Screen::History},
+                  {"settings", nl::Screen::Settings},
+                  {"sort", nl::Screen::Updates},
+                  {"notifications", nl::Screen::Settings},
+                  {"toast", nl::Screen::Updates}};
+  for (const auto& shot : shots) {
+    if (!only.empty() && only != shot.name) continue;
+    app.open_settings(false);
+    app.set_sort_open(false);
+    app.set_settings_scroll(0);
+    app.set_screen(shot.screen);
+    if (std::string(shot.name) == "sort") app.set_sort_open(true);
+    if (std::string(shot.name) == "notifications") app.set_settings_scroll(760.0f);
+    if (std::string(shot.name) == "toast")
+      app.demo_toast("3 updates available — check Overview");
     // The harness forces a theme through the app's public rendering path.
     // Render several frames so layout and animations settle deterministically.
     canvas.clear(nl::Color::rgb(0xFFFFFF));
     for (int f = 0; f < 24; ++f) app.render_frame(&canvas, 0.016f);
-    std::string path = out_dir + "/newleaf-" + names[i] + (dark ? "-dark" : "-light") + ".png";
+    std::string path = out_dir + "/newleaf-" + shot.name + (dark ? "-dark" : "-light") + ".png";
     write_png(path.c_str(), canvas);
   }
   return 0;

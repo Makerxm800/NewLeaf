@@ -2,10 +2,14 @@
 
 A clean, modern, **native** software updater for **Windows, macOS and Linux**.
 
-NewLeaf scans the apps actually installed on your machine and checks the ones
-it knows against official vendor version feeds. When an update is available,
-**Get update** opens the vendor's official download page — NewLeaf never
-pretends an update was installed when it wasn't.
+NewLeaf scans the apps actually installed on your machine, checks Chrome,
+Edge and Firefox against official vendor version feeds, and checks your
+enabled package managers (WinGet, Scoop, Chocolatey, npm, pip, Cargo,
+Homebrew, Flatpak and more) for outdated packages. **Get update** opens the
+vendor's official download page or runs the manager's upgrade command — and
+with **Install updates automatically** on, NewLeaf downloads the official
+installer and launches it for you. It never pretends an update was installed
+when it wasn't.
 
 <p align="center">
   <img src="docs/screens/newleaf-updates-light.png" width="820" alt="NewLeaf updates dashboard">
@@ -21,11 +25,22 @@ pretends an update was installed when it wasn't.
 - 🔍 **Real detection** — reads the Windows registry uninstall keys (HKLM/HKCU,
   32- and 64-bit views), scans macOS `.app` bundles, and reads Linux
   `.desktop` entries. Demo data is only ever used by the screenshot harness.
-- 🌐 **Official version feeds** — currently Google Chrome, Microsoft Edge and
-  Mozilla Firefox. Apps without a known feed are shown as **Unknown**, never
-  as up to date.
-- ⚡ **Get update** — opens the vendor's official download page for one app or
-  every known update. You run the vendor installer; the next scan verifies it.
+- 🌐 **Official version feeds** — Google Chrome, Microsoft Edge and Mozilla
+  Firefox, Stable or Beta channel. Apps without a known feed are shown as
+  **Unknown** with the reason, never as up to date.
+- 📦 **Package managers** — WinGet, Microsoft Store, Scoop, Chocolatey, npm,
+  Bun, pip, uv, Cargo, vcpkg, .NET Tool and PowerShell on Windows (Homebrew,
+  Mac App Store and friends on macOS; apt, dnf, pacman, Flatpak, Snap and
+  more on Linux). Each can be enabled/disabled, checked individually, and
+  shows Ready / Disabled / Not found / Failed honestly.
+- 🔎 **Discover** — search packages across enabled managers and install them.
+- 🧺 **Bundles** — export your manager packages to a JSON bundle and import
+  it on another machine.
+- 🖼️ **Real app icons** — extracted from each app (Windows DisplayIcon/exe,
+  macOS .icns, Linux theme icons), cached on disk.
+- ⚡ **Get update** — opens the vendor's official download page, runs the
+  manager's upgrade, or (with automatic install on) downloads and launches
+  the official installer.
 - 🕒 **Automatic checks** — configurable interval (6h / 12h / daily / weekly),
   honoured across restarts.
 - 🚫 **Ignore list** — apps you ignore stay ignored across rescans and restarts.
@@ -41,12 +56,13 @@ pretends an update was installed when it wasn't.
 
 ## Screens
 
-| Updates | Installed | History | Settings |
-|---|---|---|---|
-| Known updates with official download links | Every app NewLeaf found, searchable and filterable | Downloads opened and failures | Theme, animations, interval, toggles |
+| Overview | My apps | Discover | Package managers | Activity |
+|---|---|---|---|---|
+| All apps with update status, one Check button, sort menu | Every app NewLeaf found, searchable and filterable | Search + install packages | Enable/disable sources, per-manager check | Downloads, installs and failures |
 
-The app is organised around four screens in the left rail, with a top bar for
-search and quick actions.
+Settings is the small circular gear button in the top bar — it opens a popup
+(Appearance, Updates, Package managers, Notifications, Behavior, About) with
+its own search box.
 
 ## Installation
 
@@ -93,9 +109,10 @@ saves it to `newleaf.log` in `%APPDATA%\NewLeaf`.
 | Check frequency | 6h, 12h, daily or weekly |
 | Desktop notifications | Tell me when updates are ready |
 | Launch at login | Start NewLeaf when you sign in |
-| Install automatically | Not available yet — shown disabled in the UI |
-| Include pre-releases | Not available yet — feeds are stable-only |
-| Minimize to tray | Not available yet — no tray icon in this build |
+| Notification preferences | Summary, updates, silent-while-running, failure, success, sticky |
+| Install updates automatically | Downloads the official installer and launches it |
+| Include pre-releases | Checks Chrome/Edge/Firefox Beta channels instead of Stable |
+| Minimize to tray | Windows tray icon (Open / Check / Quit); honest minimize elsewhere |
 
 ## Building from source
 

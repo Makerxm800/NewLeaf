@@ -69,9 +69,10 @@ ButtonResult draw_button(Canvas* c, const UiFonts& fonts, const Theme& theme, co
                          Icon icon = Icon::Leaf, bool show_icon = false, bool enabled = true,
                          float radius = radius::lg);
 
-// An icon-only round/circular button.
+// An icon-only round/circular button. tint alpha 0 = no tint
+// (a default Color() is opaque black, which made icons invisible on dark).
 ButtonResult draw_icon_button(Canvas* c, const Theme& theme, const Rect& box, Icon icon, bool hover,
-                              bool pressed, bool enabled = true, Color tint = Color());
+                              bool pressed, bool enabled = true, Color tint = Color(0, 0, 0, 0));
 
 // A card surface with a subtle border and optional shadow.
 void draw_card(Canvas* c, const Theme& theme, const Rect& box, float radius = radius::xl,
@@ -87,7 +88,8 @@ int draw_segmented(Canvas* c, const UiFonts& fonts, const Theme& theme, const Re
 
 // A search field. `text` is displayed; returns whether it is focused/clicked.
 bool draw_search_field(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
-                       const std::string& text, bool focused, bool hover, bool has_query);
+                       const std::string& text, bool focused, bool hover, bool has_query,
+                       const std::string& placeholder = "Search apps");
 
 // A small status pill (e.g. "3 updates", "Up to date").
 void draw_badge(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color bg, Color fg,
@@ -99,6 +101,14 @@ void draw_progress(Canvas* c, const Theme& theme, const Rect& box, float t, Colo
 
 // A section label (small, uppercase, tracked).
 void draw_section_label(Canvas* c, const UiFonts& fonts, const Rect& box, const std::string& text, Color color);
+
+// Draw the app's real icon when available, else the initial-tile fallback.
+struct InstalledApp;
+void draw_app_icon(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
+                   const InstalledApp& app, float radius = 10.0f);
+void draw_app_icon_by_id(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box,
+                         const std::string& app_id, const std::string& name,
+                         const std::string& glyph, float radius = 10.0f);
 
 // Draw a colored initial "app icon" tile with the app's fallback glyph.
 void draw_app_tile(Canvas* c, const UiFonts& fonts, const Theme& theme, const Rect& box, const std::string& glyph,

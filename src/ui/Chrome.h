@@ -12,7 +12,7 @@
 namespace nl {
 
 // The primary screens.
-enum class Screen { Updates, Installed, History, Settings };
+enum class Screen { Updates, Installed, Discover, Managers, History, Settings };
 
 struct NavItem {
   Screen screen;
@@ -39,7 +39,7 @@ struct ChromeState {
 struct SidebarLayout {
   Rect panel;
   Rect logo;
-  Rect nav_items[4];
+  Rect nav_items[6];
   Rect scan_button;
   Rect footer_settings;
 };
@@ -52,8 +52,9 @@ struct TopBarLayout {
   Rect bar;
   Rect title;
   Rect search;
-  Rect refresh_button;
+  Rect refresh_button;   // removed: one check button lives in Overview
   Rect theme_button;
+  Rect settings_button;  // small circular gear, opens settings popup
   Rect win_min;
   Rect win_max;
   Rect win_close;

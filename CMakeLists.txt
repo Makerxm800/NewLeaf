@@ -6,7 +6,7 @@ if(POLICY CMP0091)
   cmake_policy(SET CMP0091 NEW)
 endif()
 
-project(NewLeaf VERSION 1.0.1 LANGUAGES C CXX)
+project(NewLeaf VERSION 1.1.0 LANGUAGES C CXX)
 
 # Ship a single self-contained exe on Windows: link the MSVC runtime
 # statically (/MT, /MTd for Debug) into NewLeaf, the vendored SDL2 and the
@@ -136,12 +136,14 @@ set(NL_SOURCES
   src/gfx/Font.cpp
   src/ui/Theme.cpp
   src/ui/Icons.cpp
+  src/ui/AppIcons.cpp
   src/ui/Widgets.cpp
   src/ui/Chrome.cpp
   src/ui/Views.cpp
   src/ui/App.cpp
   src/app/Model.cpp
   src/app/UpdateEngine.cpp
+  src/app/Managers.cpp
   src/app/DemoCatalog.cpp
   src/platform/Platform.cpp
   src/platform/Net.cpp
@@ -239,12 +241,14 @@ if(NL_BUILD_HARNESS)
     src/gfx/Font.cpp
     src/ui/Theme.cpp
     src/ui/Icons.cpp
+  src/ui/AppIcons.cpp
     src/ui/Widgets.cpp
     src/ui/Chrome.cpp
     src/ui/Views.cpp
     src/ui/App.cpp
     src/app/Model.cpp
     src/app/UpdateEngine.cpp
+  src/app/Managers.cpp
     src/app/DemoCatalog.cpp
     src/platform/Platform.cpp
     src/platform/Net.cpp
@@ -263,7 +267,13 @@ endif()
 # the in-app vector logo so the branding is always consistent.
 if(NL_BUILD_HARNESS)
   add_executable(nl_make_icon tools/make_icon.cpp src/gfx/Canvas.cpp src/gfx/Font.cpp
-    src/ui/Icons.cpp src/ui/Theme.cpp src/ui/Widgets.cpp)
+    src/ui/Icons.cpp src/ui/AppIcons.cpp src/ui/Theme.cpp src/ui/Widgets.cpp
+    src/app/Model.cpp src/platform/Platform.cpp src/platform/Net.cpp src/core/Log.cpp)
+  target_link_libraries(nl_make_icon PRIVATE SDL2::SDL2-static)
+  if(WIN32)
+    target_compile_definitions(nl_make_icon PRIVATE WINVER=0x0603 _WIN32_WINNT=0x0603)
+    target_link_libraries(nl_make_icon PRIVATE winhttp shell32 advapi32 ole32)
+  endif()
   target_include_directories(nl_make_icon PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
   target_compile_definitions(nl_make_icon PRIVATE NL_VERSION="${PROJECT_VERSION}")
 endif()
@@ -273,8 +283,9 @@ option(NL_BUILD_TESTS "Build the headless UI interaction test" ON)
 if(NL_BUILD_TESTS)
   add_executable(nl_ui_test tools/ui_test.cpp
     src/gfx/Canvas.cpp src/gfx/Font.cpp src/ui/Theme.cpp src/ui/Icons.cpp
+  src/ui/AppIcons.cpp
     src/ui/Widgets.cpp src/ui/Chrome.cpp src/ui/Views.cpp src/ui/App.cpp
-    src/app/Model.cpp src/app/DemoCatalog.cpp src/app/UpdateEngine.cpp
+    src/app/Model.cpp src/app/DemoCatalog.cpp src/app/UpdateEngine.cpp src/app/Managers.cpp
     src/platform/Platform.cpp src/platform/Net.cpp src/core/Log.cpp)
   target_include_directories(nl_ui_test PRIVATE src "${CMAKE_BINARY_DIR}/generated" third_party)
   target_compile_definitions(nl_ui_test PRIVATE NL_VERSION="${PROJECT_VERSION}")

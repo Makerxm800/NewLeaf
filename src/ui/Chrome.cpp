@@ -11,13 +11,14 @@ namespace {
 void draw_nav_row(Canvas* c, const UiFonts& fonts, const Theme& t, const Rect& row, Icon icon,
                   const std::string& label, int badge, bool active, bool hover) {
   float r = radius::lg;
-  if (hover && !active) c->fill_round_rect(row, r, t.surface_hover.with_alpha(0.75f));
+  if (hover && !active) c->fill_round_rect(row, r, t.surface_hover);
   (void)active;  // active pill is drawn once, animated, by draw_sidebar
 
   Color fg = active ? t.accent_text : t.text_secondary;
+  Color icon_fg = active ? t.accent_text : (t.dark ? t.text_primary : t.text_secondary);
   float iconSize = 19.0f;
   Rect ib(row.x + 12, row.cy() - iconSize * 0.5f, iconSize, iconSize);
-  draw_icon(c, icon, ib, fg, 1.75f);
+  draw_icon(c, icon, ib, icon_fg, 2.0f);
 
   Rect tb(row.x + 12 + iconSize + 12, row.y, row.w - iconSize - 60, row.h);
   c->draw_text_centered(fonts.pick(active ? FontWeight::SemiBold : FontWeight::Medium), label, tb, fg,
@@ -56,20 +57,22 @@ SidebarLayout draw_sidebar(Canvas* c, const UiFonts& fonts, const Theme& t, cons
 
   // A "Beta" pill next to the wordmark would be fussy; instead a version chip at the bottom.
 
-  NavItem items[4] = {
-      {Screen::Updates, Icon::Download, "Updates", update_count},
-      {Screen::Installed, Icon::Package, "Installed", 0},
-      {Screen::History, Icon::History, "History", 0},
-      {Screen::Settings, Icon::Settings, "Settings", 0},
+  NavItem items[5] = {
+      {Screen::Updates, Icon::Download, "Overview", update_count},
+      {Screen::Installed, Icon::Package, "My apps", 0},
+      {Screen::Discover, Icon::Search, "Discover", 0},
+      {Screen::Managers, Icon::Package, "Package managers", 0},
+      {Screen::History, Icon::History, "Activity", 0},
   };
   (void)installed_count;
 
   float y = L.logo.bottom() + 22;
-  for (int i = 0; i < 4; ++i) L.nav_items[i] = Rect(x, y + i * 46, w, 42);
+  for (int i = 0; i < 5; ++i) L.nav_items[i] = Rect(x, y + i * 52, w, 48);
+  L.nav_items[5] = Rect();
   {
     // One gliding selection pill behind the active row.
     static Anim nav_pos;
-    float target = float(state.active);
+    float target = float(std::min(4, int(state.active)));
     if (!nav_pos.initialized) {
       nav_pos.t = target;
       nav_pos.initialized = true;
@@ -79,31 +82,28 @@ SidebarLayout draw_sidebar(Canvas* c, const UiFonts& fonts, const Theme& t, cons
     if (!animations_enabled()) nav_pos.t = target;
     else nav_pos.t += (target - nav_pos.t) * (1.0f - std::exp(-14.0f * animation_dt()));
     if (std::fabs(target - nav_pos.t) < 0.001f) nav_pos.t = target;
-    Rect pill(x, y + nav_pos.t * 46.0f, w, 42);
+    Rect pill(x, y + nav_pos.t * 52.0f, w, 48);
     c->fill_round_rect(pill, radius::lg, t.accent_soft);
     c->fill_round_rect(Rect(pill.x + 2, pill.y + pill.h * 0.30f, 3.0f, pill.h * 0.40f), 2.0f, t.accent);
   }
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     draw_nav_row(c, fonts, t, L.nav_items[i], items[i].icon, items[i].label, items[i].badge,
                  state.active == items[i].screen, state.hover_index == i);
-    y += 46;
+    y += 52;
   }
 
-  // Footer: scan button + status.
-  float footerH = 96;
-  float fy = area.bottom() - footerH - 8;
-  L.scan_button = Rect(x, fy, w, 40);
-  bool hoverScan = state.hover_top_icon == 100;
-  draw_button(c, fonts, t, L.scan_button, "Scan for updates", ButtonStyle::Secondary, hoverScan, hoverScan && state.mouse_down, Icon::Refresh,
-              true, true, radius::lg);
-
-  L.footer_settings = Rect(x, fy + 46, w, 34);
-  // A subtle environment chip: OS name + app version.
-  Rect env(L.footer_settings.x, L.footer_settings.y + 2, w, 30);
-  c->fill_round_rect(env, 8, t.dark ? Color::rgba(0xFFFFFF, 0x08) : Color::rgba(0x1E3A24, 0x06));
-  draw_icon(c, Icon::Monitor, Rect(env.x + 9, env.cy() - 7, 14, 14), t.text_tertiary, 1.6f);
-  c->draw_text_centered(fonts.pick(FontWeight::Medium), "v" NL_VERSION, Rect(env.x + 30, env.y, env.w - 36, env.h),
-                        t.text_tertiary, FontWeight::Medium, type::micro, TextAlign::Left);
+  // Footer: version chip only. The single "Check for updates" button lives
+  // in the Overview header; Settings is the gear circle in the top bar.
+  L.scan_button = Rect();
+  float fy = area.bottom() - 52;
+  L.footer_settings = Rect(x, fy, w, 38);
+  Rect env = L.footer_settings;
+  c->fill_round_rect(env, 10, t.dark ? Color::rgba(0xFFFFFF, 0x1C) : Color::rgba(0x1E3A24, 0x0A));
+  c->stroke_round_rect(env.inset(0.5f), 10, 1.2f, t.hairline_strong);
+  draw_icon(c, Icon::Monitor, Rect(env.x + 11, env.cy() - 8, 16, 16), t.dark ? t.text_primary : t.text_secondary, 1.9f);
+  c->draw_text_centered(fonts.pick(FontWeight::Medium), "NewLeaf v" NL_VERSION,
+                        Rect(env.x + 34, env.y, env.w - 40, env.h), t.text_secondary,
+                        FontWeight::Medium, type::caption, TextAlign::Left);
 
   return L;
 }
@@ -128,9 +128,10 @@ TopBarLayout draw_top_bar(Canvas* c, const UiFonts& fonts, const Theme& t, const
   float controlsReserve = 0.0f;  // native window frame owns min/max/close
   float right = area.right() - 20 - controlsReserve;
   if (L.is_mac) right -= 8; // traffic lights handle themselves
-  L.refresh_button = Rect(right - 36, area.cy() - 17, 34, 34);
-  right = L.refresh_button.x - 6;
-  L.theme_button = Rect(right - 36, area.cy() - 17, 34, 34);
+  L.refresh_button = Rect();
+  L.settings_button = Rect(right - 40, area.cy() - 20, 40, 40);
+  right = L.settings_button.x - 8;
+  L.theme_button = Rect(right - 40, area.cy() - 20, 40, 40);
   right = L.theme_button.x - 14;
 
   if (show_search) {
@@ -169,8 +170,18 @@ TopBarLayout draw_top_bar(Canvas* c, const UiFonts& fonts, const Theme& t, const
     draw_search_field(c, fonts, t, L.search, state.search_text, state.search_focused, state.search_hover,
                       !state.search_text.empty());
   }
-  draw_icon_button(c, t, L.refresh_button, Icon::Refresh, state.hover_top_icon == 1, false);
-  draw_icon_button(c, t, L.theme_button, t.dark ? Icon::Sun : Icon::Moon, state.hover_top_icon == 2, false);
+  draw_icon_button(c, t, L.theme_button, t.dark ? Icon::Sun : Icon::Moon, state.hover_top_icon == 2,
+                   state.hover_top_icon == 2 && state.mouse_down);
+  {
+    // Small circular gear button: filled circle, gear glyph, hover lift.
+    bool hov = state.hover_top_icon == 3;
+    Rect g = L.settings_button;
+    c->drop_shadow(g, Corners(20), t.shadow, 0.0f, 10.0f, 0.0f, 3.0f);
+    c->fill_circle(g.cx(), g.cy(), 19.0f, hov ? t.surface_hover : t.surface_raised);
+    c->stroke_round_rect(g.inset(0.5f), 20, 1.6f, hov ? t.accent : t.hairline_strong);
+    draw_icon(c, Icon::Settings, g.inset(hov ? 9.5f : 10.5f),
+              hov ? t.accent_text : t.text_primary, 2.1f);
+  }
 
   // Native frame provides window controls on every platform; drawing a
   // second custom set inside the client area looked broken and had no drag

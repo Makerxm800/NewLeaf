@@ -56,12 +56,26 @@ std::vector<InstalledApp> make_demo_catalog() {
     a.last_checked = 1700000000;
     apps.push_back(a);
   }
-  // A couple of up-to-date entries so status variety is visible.
   for (auto& a : apps) {
-    if (a.name == std::string("Git") || a.name == std::string("Thunderbird")) {
+    a.channel = "Stable";
+    a.last_checked = 1700000000;
+    if (a.name == std::string("Git") || a.name == std::string("Thunderbird") ||
+        a.name == std::string("Spotify")) {
       a.latest_version = a.installed_version;
       a.state = UpdateState::UpToDate;
     }
+    if (a.name == std::string("7-Zip") || a.name == std::string("Audacity") ||
+        a.name == std::string("Blender")) {
+      a.state = UpdateState::Unknown;
+      a.latest_version.clear();
+      a.feed_note = "No official update feed for this app yet";
+    }
+  }
+  // Manager-sourced examples (source badge in the UI).
+  for (auto& a : apps) {
+    if (a.name == std::string("Node.js")) { a.source = "winget"; a.channel = "WinGet"; }
+    if (a.name == std::string("Python 3.12")) { a.source = "winget"; a.channel = "WinGet"; }
+    if (a.name == std::string("Docker Desktop")) { a.source = "choco"; a.channel = "Chocolatey"; }
   }
   apps[1].is_ignored = true;
   return apps;

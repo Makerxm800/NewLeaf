@@ -23,6 +23,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <csignal>
+#include <sys/wait.h>
+#include <sys/select.h>
 #include <dirent.h>
 #include <ApplicationServices/ApplicationServices.h>
 #else
@@ -30,6 +33,9 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <pwd.h>
+#include <csignal>
+#include <sys/wait.h>
+#include <sys/select.h>
 #endif
 
 namespace nl {
@@ -210,13 +216,14 @@ std::vector<InstalledApp> scan_windows() {
       subLen = 512;
       HKEY item = nullptr;
       if (RegOpenKeyExW(key, sub, 0, KEY_READ | r.view, &item) != ERROR_SUCCESS) continue;
-      std::string displayName, displayVersion, publisher, installLocation, uninstall;
+      std::string displayName, displayVersion, publisher, installLocation, uninstall, displayIcon;
       DWORD systemComponent = 0, windowsInstaller = 0;
       bool hasName = read_reg_string(item, L"DisplayName", &displayName);
       read_reg_string(item, L"DisplayVersion", &displayVersion);
       read_reg_string(item, L"Publisher", &publisher);
       read_reg_string(item, L"InstallLocation", &installLocation);
       read_reg_string(item, L"UninstallString", &uninstall);
+      read_reg_string(item, L"DisplayIcon", &displayIcon);
       bool sysComp = read_reg_dword(item, L"SystemComponent", &systemComponent) && systemComponent == 1;
       DWORD estimatedKb = 0;
       bool hasEstimatedSize = read_reg_dword(item, L"EstimatedSize", &estimatedKb);
@@ -234,6 +241,19 @@ std::vector<InstalledApp> scan_windows() {
       a.publisher = publisher;
       a.installed_version = displayVersion.empty() ? "unknown" : displayVersion;
       a.install_path = installLocation;
+      // Real icon: DisplayIcon first, else the uninstaller's exe icon.
+      a.icon_source = displayIcon;
+      if (a.icon_source.empty() && !uninstall.empty()) {
+        std::string u = uninstall;
+        if (!u.empty() && u.front() == '"') {
+          size_t end = u.find('"', 1);
+          if (end != std::string::npos) u = u.substr(1, end - 1);
+        } else {
+          size_t sp = u.find(".exe");
+          if (sp != std::string::npos) u = u.substr(0, sp + 4);
+        }
+        if (u.size() > 4) a.icon_source = u;
+      }
       a.icon_glyph = glyph_for(displayName);
       a.category = guess_category(displayName, publisher);
       a.id = "win:" + lower_copy(publisher) + ":" + lower_copy(displayName);
@@ -299,6 +319,14 @@ void scan_bundle_dir(const std::string& dir, std::vector<InstalledApp>& apps) {
     a.name = dispName;
     a.installed_version = version.empty() ? "unknown" : version;
     a.install_path = bundle;
+    {
+      std::string icon_file = plist_value(plist, "CFBundleIconFile");
+      if (!icon_file.empty()) {
+        if (icon_file.size() < 5 || icon_file.substr(icon_file.size() - 5) != ".icns")
+          icon_file += ".icns";
+        a.icon_source = bundle + "/Contents/Resources/" + icon_file;
+      }
+    }
     a.icon_glyph = glyph_for(dispName);
     a.category = guess_category(dispName, publisher);
     a.id = "mac:" + lower_copy(bundleId.empty() ? name : bundleId);
@@ -363,6 +391,7 @@ void scan_desktop_dir(const std::string& dir, std::vector<InstalledApp>& apps,
     a.installed_version = desktop_value(text, "X-AppImage-Version");
     if (a.installed_version.empty()) a.installed_version = "unknown";
     a.install_path = path;
+    a.icon_source = desktop_value(text, "Icon");
     a.icon_glyph = glyph_for(name);
     a.category = guess_category(name + " " + desktop_value(text, "Categories"), a.publisher);
     a.state = UpdateState::Unknown;
@@ -402,22 +431,17 @@ OS os() {
 #endif
 }
 
-// Known official version feeds. Only exact, well-known products are matched:
-// a fuzzy match could report another product's version as an update.
-struct VersionFeed {
-  const char* name;          // normalized exact app name
-  const char* url;           // JSON endpoint
-  const char* version_key;
-  const char* download_url;  // official vendor page
-};
-
-std::string chrome_feed_url() {
+std::string chrome_feed_url(bool beta) {
+  const char* channel = beta ? "beta" : "stable";
 #if defined(_WIN32)
-  return "https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/stable/versions?page_size=1";
+  return std::string("https://versionhistory.googleapis.com/v1/chrome/platforms/win64/channels/") +
+         channel + "/versions?page_size=1";
 #elif defined(__APPLE__)
-  return "https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions?page_size=1";
+  return std::string("https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/") +
+         channel + "/versions?page_size=1";
 #else
-  return "https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/stable/versions?page_size=1";
+  return std::string("https://versionhistory.googleapis.com/v1/chrome/platforms/linux/channels/") +
+         channel + "/versions?page_size=1";
 #endif
 }
 
@@ -441,21 +465,20 @@ std::string json_string_after(const std::string& json, const char* key, size_t f
   if (value_end) *value_end = p;
   return json.substr(begin, p - begin);
 }
-}  // namespace
 
-std::string parse_edge_stable_version(const std::string& json, const std::string& platform_name,
-                                      const std::string& arch) {
-  // Walk top-level products; only the Stable channel counts. Within it, take
-  // the newest release matching this platform/architecture (the feed carries
-  // several releases per product, newest first but not guaranteed).
+// Walk the Edge feed for one product/channel; returns newest matching
+// version and (optionally) its artifact download URL.
+std::string edge_lookup(const std::string& json, const std::string& product,
+                        const std::string& platform_name, const std::string& arch,
+                        std::string* artifact_url) {
   size_t pos = 0;
   while (true) {
     size_t value_end = 0;
-    std::string product = json_string_after(json, "Product", pos, &value_end);
-    if (product.empty()) return {};
+    std::string prod = json_string_after(json, "Product", pos, &value_end);
+    if (prod.empty()) return {};
     size_t next = json.find("\"Product\"", value_end);
-    if (product == "Stable") {
-      std::string best;
+    if (prod == product) {
+      std::string best, best_url;
       size_t rpos = value_end;
       while (true) {
         size_t pend = 0;
@@ -464,59 +487,151 @@ std::string parse_edge_stable_version(const std::string& json, const std::string
         std::string release_arch = json_string_after(json, "Architecture", pend);
         std::string version = json_string_after(json, "ProductVersion", pend);
         if (plat == platform_name && release_arch == arch && Version::parse(version).valid &&
-            (best.empty() || Version::parse(best) < Version::parse(version)))
+            (best.empty() || Version::parse(best) < Version::parse(version))) {
           best = version;
+          // Artifact Location lives inside this release object.
+          size_t rel_end = json.find("\"Platform\"", pend);
+          std::string loc = json_string_after(json, "Location", pend);
+          size_t loc_pos = json.find("\"Location\"", pend);
+          if (!loc.empty() && (rel_end == std::string::npos || loc_pos < rel_end))
+            best_url = loc;
+          else
+            best_url.clear();
+        }
         rpos = pend;
       }
+      if (artifact_url) *artifact_url = best_url;
       return best;
     }
     if (next == std::string::npos) return {};
     pos = next;
   }
 }
+}  // namespace
 
-UpdateInfo lookup_update(const InstalledApp& app) {
-  if (app.is_demo) return {app.latest_version, app.update_url};
-  std::string name = lower_copy(app.name);
-  struct Feed { std::string url; const char* key; const char* download; bool edge = false; };
-  Feed feed;
-  bool known = true;
-  if (name == "google chrome" || name == "chrome") {
-    feed = {chrome_feed_url(), "version", "https://www.google.com/chrome/"};
-  } else if (name == "microsoft edge" || name == "edge") {
-    feed = {"https://edgeupdates.microsoft.com/api/products?view=enterprise", "ProductVersion",
-            "https://www.microsoft.com/edge/download", true};
-  } else if (name == "mozilla firefox" || name == "firefox") {
-    feed = {"https://product-details.mozilla.org/1.0/firefox_versions.json",
-            "LATEST_FIREFOX_VERSION", "https://www.mozilla.org/firefox/download/thanks/"};
-  } else {
-    known = false;
-  }
-  if (!known) return {};
-  auto resp = net::get(feed.url, 5000);
-  if (!resp.ok() || resp.body.empty()) return {};
-  std::string version;
-  if (feed.edge) {
+std::string parse_edge_version(const std::string& json, const std::string& product,
+                               const std::string& platform_name, const std::string& arch) {
+  return edge_lookup(json, product, platform_name, arch, nullptr);
+}
+
+std::string parse_edge_stable_version(const std::string& json, const std::string& platform_name,
+                                      const std::string& arch) {
+  return edge_lookup(json, "Stable", platform_name, arch, nullptr);
+}
+
+std::string parse_edge_artifact_url(const std::string& json, const std::string& product,
+                                    const std::string& platform_name, const std::string& arch) {
+  std::string url;
+  edge_lookup(json, product, platform_name, arch, &url);
+  return url;
+}
+
+namespace {
+void edge_platform_arch(const char** plat, const char** arch) {
 #if defined(_WIN32)
-    const char* plat = "Windows";
+  *plat = "Windows";
 #if defined(_M_ARM64)
-    const char* arch = "arm64";
+  *arch = "arm64";
 #else
-    const char* arch = "x64";
+  *arch = "x64";
 #endif
 #elif defined(__APPLE__)
-    const char* plat = "MacOS";
-    const char* arch = "universal";
+  *plat = "MacOS";
+  *arch = "universal";
 #else
-    const char* plat = "Linux";
-    const char* arch = "x64";
+  *plat = "Linux";
+  *arch = "x64";
 #endif
-    version = parse_edge_stable_version(resp.body, plat, arch);
-  } else {
-    version = net::json_field(resp.body, feed.key);
+}
+}  // namespace
+
+UpdateInfo feed_info(const InstalledApp& app, bool include_prerelease) {
+  UpdateInfo info;
+  info.channel = include_prerelease ? "Beta" : "Stable";
+  std::string name = lower_copy(app.name);
+  if (name == "google chrome" || name == "chrome") {
+    info.known_feed = true;
+    info.download_url = include_prerelease ? "https://www.google.com/chrome/beta/"
+                                           : "https://www.google.com/chrome/";
+#if defined(_WIN32)
+    info.installer_url = include_prerelease
+        ? "https://dl.google.com/chrome/install/beta/chrome_installer.exe"
+        : "https://dl.google.com/chrome/install/latest/chrome_installer.exe";
+#elif defined(__APPLE__)
+    info.installer_url = include_prerelease
+        ? "https://dl.google.com/chrome/mac/universal/beta/GGRO/googlechrome.dmg"
+        : "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg";
+#else
+    info.installer_url = include_prerelease
+        ? "https://dl.google.com/linux/direct/google-chrome-beta_current_amd64.deb"
+        : "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+#endif
+  } else if (name == "microsoft edge" || name == "edge") {
+    info.known_feed = true;
+    info.download_url = include_prerelease
+        ? "https://www.microsoft.com/edge/download/insider?form=MA13FJ"
+        : "https://www.microsoft.com/edge/download";
+    // installer_url comes from the feed's artifact Location at lookup time.
+  } else if (name == "mozilla firefox" || name == "firefox") {
+    info.known_feed = true;
+    info.download_url = include_prerelease
+        ? "https://www.mozilla.org/firefox/channel/desktop/#beta"
+        : "https://www.mozilla.org/firefox/download/thanks/";
+    const char* product = include_prerelease ? "firefox-beta-latest-ssl" : "firefox-latest-ssl";
+#if defined(_WIN32)
+    const char* os = "win64";
+#elif defined(__APPLE__)
+    const char* os = "osx";
+#else
+    const char* os = "linux64";
+#endif
+    info.installer_url = std::string("https://download.mozilla.org/?product=") + product +
+                         "&os=" + os + "&lang=en-US";
   }
-  if (!Version::parse(version).valid) return {};
-  return {version, feed.download};
+  return info;
+}
+
+UpdateInfo lookup_update(const InstalledApp& app, bool include_prerelease) {
+  if (app.is_demo) {
+    UpdateInfo info = feed_info(app, include_prerelease);
+    info.known_feed = true;
+    info.latest_version = app.latest_version;
+    if (info.download_url.empty()) info.download_url = app.update_url;
+    return info;
+  }
+  UpdateInfo info = feed_info(app, include_prerelease);
+  if (!info.known_feed) return info;
+  std::string name = lower_copy(app.name);
+  std::string url, key;
+  bool edge = false;
+  if (name == "google chrome" || name == "chrome") {
+    url = chrome_feed_url(include_prerelease);
+    key = "version";
+  } else if (name == "microsoft edge" || name == "edge") {
+    url = "https://edgeupdates.microsoft.com/api/products?view=enterprise";
+    edge = true;
+  } else {
+    url = "https://product-details.mozilla.org/1.0/firefox_versions.json";
+    key = include_prerelease ? "LATEST_FIREFOX_DEVEL_VERSION" : "LATEST_FIREFOX_VERSION";
+  }
+  auto resp = net::get(url, 5000);
+  if (!resp.ok() || resp.body.empty()) return info;
+  std::string version;
+  if (edge) {
+    const char* plat = nullptr;
+    const char* arch = nullptr;
+    edge_platform_arch(&plat, &arch);
+    const char* product = include_prerelease ? "Beta" : "Stable";
+    version = parse_edge_version(resp.body, product, plat, arch);
+    std::string artifact = parse_edge_artifact_url(resp.body, product, plat, arch);
+    if (!artifact.empty()) info.installer_url = artifact;
+  } else {
+    version = net::json_field(resp.body, key.c_str());
+    if (version.empty() && include_prerelease)
+      version = net::json_field(resp.body, "FIREFOX_DEVEDITION");
+  }
+  if (Version::parse(version).valid) info.latest_version = version;
+  return info;
 }
 
 std::string os_name() {
@@ -594,6 +709,8 @@ std::string data_dir() {
   return p;
 #endif
 }
+
+void ensure_dir(const std::string& path) { mkdirs(path); }
 
 bool file_exists(const std::string& path) {
 #if defined(_WIN32)
@@ -725,9 +842,7 @@ bool notify(const std::string& title, const std::string& body) {
                     " >/dev/null 2>&1 &";
   return system(cmd.c_str()) == 0;
 #else
-  (void)title;
-  (void)body;
-  return false;  // Windows: in-app toast only until a tray icon exists
+  return tray_notify(title, body);
 #endif
 }
 
@@ -872,6 +987,343 @@ std::string machine_id() {
   return std::string(buf);
 #endif
 }
+
+// ---------------------------------------------------------------------------
+// System tray. Windows gets a real tray icon (hidden message window +
+// Shell_NotifyIcon, right-click menu Open / Check for updates / Quit).
+// macOS/Linux report unsupported instead of faking one.
+// ---------------------------------------------------------------------------
+#if defined(_WIN32)
+namespace {
+HWND g_tray_hwnd = nullptr;
+bool g_tray_visible = false;
+TrayAction g_tray_action = TrayAction::None;
+constexpr UINT kTrayMsg = WM_APP + 41;
+constexpr UINT kTrayId = 1;
+
+LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == kTrayMsg) {
+    if (lp == WM_LBUTTONDBLCLK || lp == WM_LBUTTONUP) {
+      g_tray_action = TrayAction::Restore;
+    } else if (lp == WM_RBUTTONUP) {
+      POINT pt;
+      GetCursorPos(&pt);
+      HMENU menu = CreatePopupMenu();
+      AppendMenuW(menu, MF_STRING, 1, L"Open NewLeaf");
+      AppendMenuW(menu, MF_STRING, 2, L"Check for updates");
+      AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+      AppendMenuW(menu, MF_STRING, 3, L"Quit NewLeaf");
+      SetForegroundWindow(hwnd);
+      int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
+      DestroyMenu(menu);
+      if (cmd == 1) g_tray_action = TrayAction::Restore;
+      else if (cmd == 2) g_tray_action = TrayAction::Check;
+      else if (cmd == 3) g_tray_action = TrayAction::Quit;
+    }
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+bool tray_ensure_window() {
+  if (g_tray_hwnd) return true;
+  static const wchar_t* kClass = L"NewLeafTrayWindow";
+  WNDCLASSW wc = {};
+  wc.lpfnWndProc = tray_wnd_proc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.lpszClassName = kClass;
+  RegisterClassW(&wc);  // already-registered is fine
+  g_tray_hwnd = CreateWindowExW(0, kClass, L"NewLeaf", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                nullptr, GetModuleHandleW(nullptr), nullptr);
+  return g_tray_hwnd != nullptr;
+}
+
+NOTIFYICONDATAW tray_data() {
+  NOTIFYICONDATAW nid = {};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = g_tray_hwnd;
+  nid.uID = kTrayId;
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  nid.uCallbackMessage = kTrayMsg;
+  nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+  if (!nid.hIcon) nid.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+  wcscpy_s(nid.szTip, L"NewLeaf — software updater");
+  return nid;
+}
+}  // namespace
+
+bool tray_supported() { return true; }
+
+bool tray_show() {
+  if (!tray_ensure_window()) return false;
+  if (g_tray_visible) return true;
+  NOTIFYICONDATAW nid = tray_data();
+  g_tray_visible = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+  if (g_tray_visible) {
+    nid.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &nid);
+  }
+  return g_tray_visible;
+}
+
+void tray_hide() {
+  if (!g_tray_visible || !g_tray_hwnd) return;
+  NOTIFYICONDATAW nid = tray_data();
+  Shell_NotifyIconW(NIM_DELETE, &nid);
+  g_tray_visible = false;
+}
+
+TrayAction tray_poll() {
+  if (!g_tray_hwnd) return TrayAction::None;
+  MSG msg;
+  while (PeekMessageW(&msg, g_tray_hwnd, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  TrayAction a = g_tray_action;
+  g_tray_action = TrayAction::None;
+  return a;
+}
+
+bool tray_notify(const std::string& title, const std::string& body) {
+  bool was_visible = g_tray_visible;
+  if (!tray_show()) return false;
+  NOTIFYICONDATAW nid = tray_data();
+  nid.uFlags |= NIF_INFO;
+  nid.dwInfoFlags = NIIF_INFO;
+  std::wstring wtitle = widen(title);
+  std::wstring wbody = widen(body);
+  wcsncpy_s(nid.szInfoTitle, wtitle.c_str(), _TRUNCATE);
+  wcsncpy_s(nid.szInfo, wbody.c_str(), _TRUNCATE);
+  bool ok = Shell_NotifyIconW(NIM_MODIFY, &nid) != FALSE;
+  if (!was_visible) {
+    // Keep the icon while the balloon shows; App hides it on restore/quit
+    // paths, and a lingering icon with a working menu is harmless.
+  }
+  return ok;
+}
+#else
+bool tray_supported() { return false; }
+bool tray_show() { return false; }
+void tray_hide() {}
+TrayAction tray_poll() { return TrayAction::None; }
+bool tray_notify(const std::string&, const std::string&) { return false; }
+#endif
+
+// ---------------------------------------------------------------------------
+// Argument-array process runner (no shell, timeout, captured output).
+// ---------------------------------------------------------------------------
+#if defined(_WIN32)
+namespace {
+std::wstring quote_arg(const std::string& a) {
+  std::wstring w = widen(a);
+  if (w.find_first_of(L" \t\"") == std::wstring::npos) return w;
+  std::wstring out = L"\"";
+  for (wchar_t ch : w) {
+    if (ch == L'"') out += L'\\';
+    out += ch;
+  }
+  out += L'"';
+  return out;
+}
+}  // namespace
+
+std::string find_executable(const std::string& name) {
+  std::wstring wname = widen(name);
+  wchar_t buf[MAX_PATH] = {0};
+  DWORD n = SearchPathW(nullptr, wname.c_str(), L".exe", MAX_PATH, buf, nullptr);
+  if (n > 0 && n < MAX_PATH) return narrow(buf);
+  // Known per-user locations not always on PATH.
+  const char* local = getenv("LOCALAPPDATA");
+  const char* home = getenv("USERPROFILE");
+  std::vector<std::string> dirs;
+  if (local) {
+    dirs.push_back(std::string(local) + "\\Microsoft\\WindowsApps");
+    dirs.push_back(std::string(local) + "\\Programs");
+  }
+  if (home) {
+    dirs.push_back(std::string(home) + "\\scoop\\shims");
+    dirs.push_back(std::string(home) + "\\.cargo\\bin");
+    dirs.push_back(std::string(home) + "\\.dotnet\\tools");
+    dirs.push_back(std::string(home) + "\\AppData\\Roaming\\npm");
+  }
+  dirs.push_back("C:\\ProgramData\\chocolatey\\bin");
+  for (const auto& d : dirs) {
+    std::string cand = d + "\\" + name + ".exe";
+    if (file_exists(cand)) return cand;
+    cand = d + "\\" + name + ".cmd";
+    if (file_exists(cand)) return cand;
+  }
+  return {};
+}
+
+int run_command(const std::vector<std::string>& args, int timeout_ms, std::string* output) {
+  if (args.empty()) return -1;
+  if (output) output->clear();
+  SECURITY_ATTRIBUTES sa = {};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE read_pipe = nullptr, write_pipe = nullptr;
+  if (!CreatePipe(&read_pipe, &write_pipe, &sa, 0)) return -1;
+  SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+  std::wstring cmdline;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (i) cmdline += L' ';
+    cmdline += quote_arg(args[i]);
+  }
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = write_pipe;
+  si.hStdError = write_pipe;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  PROCESS_INFORMATION pi = {};
+  std::vector<wchar_t> cmd(cmdline.begin(), cmdline.end());
+  cmd.push_back(L'\0');
+  BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(write_pipe);
+  if (!ok) {
+    CloseHandle(read_pipe);
+    return -1;
+  }
+  // Drain while waiting so a chatty manager cannot deadlock on a full pipe.
+  std::string out;
+  DWORD waited = 0;
+  bool timed_out = false;
+  while (true) {
+    DWORD avail = 0;
+    if (PeekNamedPipe(read_pipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      char buf[8192];
+      DWORD got = 0;
+      DWORD want = std::min<DWORD>(avail, sizeof(buf));
+      if (ReadFile(read_pipe, buf, want, &got, nullptr) && got > 0)
+        out.append(buf, got);
+    }
+    DWORD w = WaitForSingleObject(pi.hProcess, 50);
+    if (w == WAIT_OBJECT_0) break;
+    waited += 50;
+    if (int(waited) > timeout_ms) {
+      TerminateProcess(pi.hProcess, 1);
+      timed_out = true;
+      break;
+    }
+    if (out.size() > 8 * 1024 * 1024) break;
+  }
+  // Final drain.
+  char buf[8192];
+  DWORD got = 0;
+  while (ReadFile(read_pipe, buf, sizeof(buf), &got, nullptr) && got > 0)
+    out.append(buf, got);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  CloseHandle(read_pipe);
+  if (output) *output = out;
+  return timed_out ? -1 : int(code);
+}
+#else
+std::string find_executable(const std::string& name) {
+  if (name.find('/') != std::string::npos)
+    return access(name.c_str(), X_OK) == 0 ? name : std::string();
+  const char* path = getenv("PATH");
+  std::vector<std::string> dirs;
+  if (path) {
+    std::string cur;
+    for (const char* s = path;; ++s) {
+      if (*s == ':' || *s == '\0') {
+        if (!cur.empty()) dirs.push_back(cur);
+        cur.clear();
+        if (*s == '\0') break;
+      } else cur += *s;
+    }
+  }
+  const char* home = getenv("HOME");
+  dirs.push_back("/opt/homebrew/bin");
+  dirs.push_back("/usr/local/bin");
+  dirs.push_back("/usr/bin");
+  dirs.push_back("/bin");
+  if (home) {
+    dirs.push_back(std::string(home) + "/.cargo/bin");
+    dirs.push_back(std::string(home) + "/.local/bin");
+    dirs.push_back(std::string(home) + "/.dotnet/tools");
+    dirs.push_back(std::string(home) + "/.bun/bin");
+  }
+  for (const auto& d : dirs) {
+    std::string cand = d + "/" + name;
+    if (access(cand.c_str(), X_OK) == 0) return cand;
+  }
+  return {};
+}
+
+int run_command(const std::vector<std::string>& args, int timeout_ms, std::string* output) {
+  if (args.empty()) return -1;
+  if (output) output->clear();
+  int fds[2];
+  if (pipe(fds) != 0) return -1;
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
+  if (pid == 0) {
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[0]);
+    close(fds[1]);
+    std::vector<char*> argv;
+    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
+    execvp(argv[0], argv.data());
+    _exit(127);
+  }
+  close(fds[1]);
+  std::string out;
+  bool timed_out = false;
+  int waited = 0;
+  int status = 0;
+  while (true) {
+    fd_set rf;
+    FD_ZERO(&rf);
+    FD_SET(fds[0], &rf);
+    timeval tv{0, 50000};
+    int sel = select(fds[0] + 1, &rf, nullptr, nullptr, &tv);
+    if (sel > 0 && FD_ISSET(fds[0], &rf)) {
+      char buf[8192];
+      ssize_t n = read(fds[0], buf, sizeof(buf));
+      if (n > 0) out.append(buf, size_t(n));
+      else if (n == 0) break;
+    }
+    pid_t done = waitpid(pid, &status, WNOHANG);
+    if (done == pid) {
+      // Drain remainder.
+      char buf[8192];
+      ssize_t n;
+      while ((n = read(fds[0], buf, sizeof(buf))) > 0) out.append(buf, size_t(n));
+      break;
+    }
+    waited += 50;
+    if (waited > timeout_ms) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      timed_out = true;
+      break;
+    }
+    if (out.size() > 8 * 1024 * 1024) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      break;
+    }
+  }
+  close(fds[0]);
+  if (output) *output = out;
+  if (timed_out) return -1;
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  return -1;
+}
+#endif
 
 } // namespace platform
 } // namespace nl

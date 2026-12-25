@@ -43,7 +43,19 @@ class App {
 
   // Exposed for the offline renderer / screenshots.
   UpdateEngine& engine() { return engine_; }
-  void set_screen(Screen s) { chrome_.active = s; transition_ = 1.0f; }
+  void set_screen(Screen s) {
+    if (s == Screen::Settings) { open_settings(true); return; }
+    chrome_.active = s;
+    transition_ = 1.0f;
+  }
+  void open_settings(bool open) {
+    settings_open_ = open;
+    if (open) settings_state_.scroll = 0;
+  }
+  bool settings_open() const { return settings_open_; }
+  void set_sort_open(bool open) { updates_state_.sort_open = open; }
+  void set_settings_scroll(float s) { settings_state_.scroll = s; }
+  void demo_toast(const std::string& text) { show_toast(text, 30.0f); }
   void set_theme_mode(ThemeMode mode);
   void apply_theme();
   // Test/automation hooks: inject a pointer position and click without SDL.
@@ -66,7 +78,7 @@ class App {
   void handle_shell_click();
   void layout(const Canvas* c = nullptr);
   void navigate(Screen s);
-  void show_toast(const std::string& text, float seconds = 2.5f);
+  void show_toast(const std::string& text, float seconds = 2.5f, bool sticky = false);
   void draw_toast(Canvas* c, float dt);
 
   std::string last_error_;
@@ -87,6 +99,12 @@ class App {
   InstalledViewState installed_state_;
   HistoryViewState history_state_;
   SettingsViewState settings_state_;
+  ManagersViewState managers_state_;
+  DiscoverViewState discover_state_;
+  std::string discover_query_sent_;
+  float discover_debounce_ = 0.0f;
+  struct Toast { std::string text; float timer; float total; bool sticky; };
+  std::vector<Toast> toasts_;
 
   Rect sidebar_rect_, topbar_rect_, content_rect_;
   SidebarLayout sidebar_layout_;
@@ -100,6 +118,14 @@ class App {
   int logical_w_ = 1180, logical_h_ = 760;
 
   double last_time_ = 0.0;
+  bool settings_open_ = false;
+  float settings_anim_ = 0.0f;
+  Rect settings_popup_rect_, settings_close_rect_;
+  AppSnapshot cached_snap_;
+  uint64_t cached_revision_ = ~0ULL;
+  int cached_update_count_ = 0;
+  bool tray_active_ = false;
+  bool hidden_to_tray_ = false;
   float toast_timer_ = 0.0f;
   float toast_total_ = 0.0f;
   float transition_ = 1.0f;
