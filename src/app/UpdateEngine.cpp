@@ -1,9 +1,11 @@
 #include "app/UpdateEngine.h"
 
 #include "core/Log.h"
+#include "platform/Net.h"
 #include "platform/Platform.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <sstream>
@@ -136,6 +138,25 @@ void UpdateEngine::start() {
   if (running_.load()) return;
   running_.store(true);
   worker_ = std::thread([this] { worker_main(); });
+  saver_ = std::thread([this] {
+    while (running_.load()) {
+      {
+        std::unique_lock<std::mutex> lk(save_mutex_);
+        save_cv_.wait(lk, [this] { return save_pending_.load() || !running_.load(); });
+      }
+      if (!running_.load()) break;
+      // Coalesce bursts (toggle flipping) into one write.
+      std::this_thread::sleep_for(std::chrono::milliseconds(120));
+      if (save_pending_.exchange(false)) save_state();
+    }
+  });
+}
+
+void UpdateEngine::request_save() {
+  if (!persistence_enabled_) return;
+  if (!running_.load()) { save_state(); return; }  // tests: synchronous
+  save_pending_.store(true);
+  save_cv_.notify_one();
 }
 
 void UpdateEngine::stop() {
@@ -146,40 +167,72 @@ void UpdateEngine::stop() {
     jobs_.clear();
   }
   job_cv_.notify_all();
+  save_cv_.notify_all();
   if (worker_.joinable()) worker_.join();
+  if (saver_.joinable()) saver_.join();
+  if (save_pending_.exchange(false)) save_state();
 }
 
-void UpdateEngine::scan(bool full) {
+bool UpdateEngine::enqueue(Job job) {
   {
     std::lock_guard<std::mutex> lk(job_mutex_);
-    jobs_.push_back({JobType::Scan, full ? "full" : "quick"});
+    // Debounce: repeated clicking must not queue scan after scan. An
+    // identical queued job, or a scan/check while one is already running,
+    // is dropped -- the running job already produces the fresh result.
+    for (const auto& q : jobs_)
+      if (q.type == job.type && q.app_id == job.app_id) return false;
+    bool scan_like = job.type == JobType::Scan || job.type == JobType::CheckAll;
+    if (scan_like) {
+      for (const auto& q : jobs_)
+        if (q.type == JobType::Scan || q.type == JobType::CheckAll) return false;
+      int rt = running_type_.load();
+      if (rt == int(JobType::Scan) || rt == int(JobType::CheckAll)) return false;
+    }
+    if ((job.type == JobType::UpdateOne || job.type == JobType::UpdateAll) && busy_.load()) {
+      for (const auto& q : jobs_)
+        if (q.type == job.type && q.app_id == job.app_id) return false;
+    }
+    jobs_.push_back(std::move(job));
   }
   job_cv_.notify_one();
+  return true;
 }
 
-void UpdateEngine::check_all() {
-  {
-    std::lock_guard<std::mutex> lk(job_mutex_);
-    jobs_.push_back({JobType::CheckAll, {}});
-  }
-  job_cv_.notify_one();
+int UpdateEngine::pending_jobs() const {
+  std::lock_guard<std::mutex> lk(const_cast<std::mutex&>(job_mutex_));
+  return int(jobs_.size());
 }
 
+void UpdateEngine::scan(bool full) { enqueue({JobType::Scan, full ? "full" : "quick", false, {}}); }
+void UpdateEngine::check_all() { enqueue({JobType::CheckAll, {}, false, {}}); }
 void UpdateEngine::update_app(const std::string& app_id) {
+  enqueue({JobType::UpdateOne, app_id, false, {}});
+}
+void UpdateEngine::update_all() { enqueue({JobType::UpdateAll, {}, false, {}}); }
+void UpdateEngine::open_external(const std::string& target, bool is_url) {
+  enqueue({JobType::OpenExternal, target, is_url, {}});
+}
+void UpdateEngine::probe_managers() { enqueue({JobType::ProbeManagers, {}, false, {}}); }
+void UpdateEngine::check_manager(const std::string& manager_id) {
+  enqueue({JobType::CheckManager, manager_id, false, {}});
+}
+void UpdateEngine::discover_search(const std::string& query) {
+  discover_gen_.fetch_add(1);
+  // Replace any queued stale search.
   {
     std::lock_guard<std::mutex> lk(job_mutex_);
-    jobs_.push_back({JobType::UpdateOne, app_id});
+    jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+                               [](const Job& j) { return j.type == JobType::Discover; }),
+                jobs_.end());
   }
-  job_cv_.notify_one();
+  enqueue({JobType::Discover, query, false, {}});
 }
-
-void UpdateEngine::update_all() {
-  {
-    std::lock_guard<std::mutex> lk(job_mutex_);
-    jobs_.push_back({JobType::UpdateAll, {}});
-  }
-  job_cv_.notify_one();
+void UpdateEngine::install_package(const std::string& manager_id,
+                                   const std::string& package_id, const std::string& name) {
+  enqueue({JobType::InstallPackage, manager_id + "\n" + package_id, false, name});
 }
+void UpdateEngine::export_bundle() { enqueue({JobType::ExportBundle, {}, false, {}}); }
+void UpdateEngine::import_bundle() { enqueue({JobType::ImportBundle, {}, false, {}}); }
 
 void UpdateEngine::cancel(const std::string& app_id) {
   (void)app_id;
@@ -211,7 +264,8 @@ void UpdateEngine::set_ignored(const std::string& app_id, bool ignored) {
       }
     }
   }
-  save_state();
+  revision_.fetch_add(1);
+  request_save();
 }
 
 void UpdateEngine::clear_history() {
@@ -219,7 +273,7 @@ void UpdateEngine::clear_history() {
     std::lock_guard<std::mutex> lk(state_mutex_);
     snap_.history.clear();
   }
-  save_state();
+  request_save();
 }
 
 AppSnapshot UpdateEngine::snapshot() const {
@@ -242,7 +296,7 @@ void UpdateEngine::commit_settings(const Settings& settings) {
     std::lock_guard<std::mutex> lk(state_mutex_);
     settings_ = settings;
   }
-  save_state();
+  request_save();
 }
 
 bool UpdateEngine::auto_check_due(time_t now) const {
@@ -275,17 +329,42 @@ void UpdateEngine::post(const Event& e) {
 void UpdateEngine::pump() {
   std::deque<Event> local;
   std::unique_ptr<AppSnapshot> pending;
+  std::vector<PackageManager> managers;
+  bool has_managers = false;
+  std::vector<ManagerPackage> discover;
+  std::string discover_query;
+  bool has_discover = false;
   {
     std::lock_guard<std::mutex> lk(event_mutex_);
     local.swap(events_);
     pending = std::move(pending_snapshot_);
+    if (has_pending_managers_) {
+      managers = std::move(pending_managers_);
+      has_managers = true;
+      has_pending_managers_ = false;
+    }
+    if (has_pending_discover_) {
+      discover = std::move(pending_discover_);
+      discover_query = pending_discover_query_;
+      has_discover = true;
+      has_pending_discover_ = false;
+    }
   }
   std::vector<std::pair<std::string, std::string>> notes;
   {
     std::lock_guard<std::mutex> lk(state_mutex_);
+    if (has_managers) snap_.managers = managers;
+    if (has_discover) {
+      snap_.discover = discover;
+      snap_.discover_query = discover_query;
+      snap_.discover_busy = false;
+    }
     if (pending) {
       // Preserve anything the user changed while the scan was running.
       pending->history = snap_.history;
+      if (pending->managers.empty()) pending->managers = snap_.managers;
+      pending->discover = snap_.discover;
+      pending->discover_query = snap_.discover_query;
       for (auto& a : pending->apps) {
         a.is_ignored = ignored_ids_.count(a.id) > 0;
         if (a.is_ignored && a.state == UpdateState::UpdateAvailable) a.state = UpdateState::Ignored;
@@ -329,26 +408,43 @@ void UpdateEngine::pump() {
         case Event::Notify:
           notes.push_back({"NewLeaf", e.text});
           break;
+        case Event::Operation:
+          snap_.operation_text = e.text;
+          snap_.operation_active = e.progress > 0.0f;
+          break;
+        case Event::Managers:
+        case Event::Discover:
+          break;
       }
     }
   }
+  if (pending || !local.empty() || has_managers || has_discover) revision_.fetch_add(1);
   for (const auto& n : notes) if (on_notify) on_notify(n.first, n.second);
 }
 
-void UpdateEngine::refresh_app(InstalledApp& app) const {
+void UpdateEngine::refresh_app(InstalledApp& app, bool include_prerelease) const {
   app.last_checked = std::time(nullptr);
   app.error.clear();
-  platform::UpdateInfo info = platform::lookup_update(app);
-  if (info.latest_version.empty()) {
-    // No known feed: unknown is the honest state, never "up to date".
+  platform::UpdateInfo info = platform::lookup_update(app, include_prerelease);
+  app.channel = info.channel;
+  if (!info.download_url.empty()) app.update_url = info.download_url;
+  if (!info.installer_url.empty()) app.installer_url = info.installer_url;
+  if (!info.known_feed) {
+    app.feed_note = "No official update feed for this app yet";
     if (!app.is_ignored) app.state = UpdateState::Unknown;
     return;
   }
+  if (info.latest_version.empty()) {
+    app.feed_note = "Could not reach the official " + info.channel + " feed";
+    if (!app.is_ignored) app.state = UpdateState::Unknown;
+    return;
+  }
+  app.feed_note.clear();
   app.latest_version = info.latest_version;
-  if (!info.download_url.empty()) app.update_url = info.download_url;
   Version latest = Version::parse(info.latest_version);
   Version installed = Version::parse(app.installed_version);
   if (!latest.valid || !installed.valid) {
+    app.feed_note = "Installed version could not be read";
     if (!app.is_ignored) app.state = UpdateState::Unknown;
   } else if (latest > installed) {
     app.state = app.is_ignored ? UpdateState::Ignored : UpdateState::UpdateAvailable;
@@ -367,6 +463,7 @@ void UpdateEngine::worker_main() {
       job = jobs_.front();
       jobs_.pop_front();
     }
+    running_type_.store(int(job.type));
     try {
       handle_job(job);
     } catch (const std::exception& e) {
@@ -385,8 +482,78 @@ void UpdateEngine::worker_main() {
       post(ev);
     }
     busy_.store(false);
+    running_type_.store(-1);
   }
 }
+
+
+namespace {
+// Probe all managers, query enabled+ready ones for outdated packages, and
+// merge into `apps` (deduped by name against system-scan results).
+std::vector<PackageManager> scan_managers(const Settings& settings,
+                                          std::vector<InstalledApp>* apps,
+                                          const std::set<std::string>& ignored,
+                                          const std::function<void(float, const std::string&)>& progress,
+                                          const std::atomic<bool>& cancelled) {
+  auto managers = manager_catalog();
+  std::set<std::string> known_names;
+  for (const auto& a : *apps) {
+    std::string n = a.name;
+    for (auto& ch : n) ch = char(std::tolower((unsigned char)ch));
+    known_names.insert(n);
+  }
+  int total = int(managers.size());
+  int i = 0;
+  for (auto& m : managers) {
+    if (cancelled.load()) break;
+    m.enabled = settings.manager_enabled(m.id);
+    progress(0.86f + 0.12f * float(i) / float(std::max(1, total)),
+             "Checking " + m.name + "…");
+    ++i;
+    probe_manager(&m);
+    if (!m.enabled || m.state != ManagerState::Ready || m.id == "installer") continue;
+    std::vector<ManagerPackage> pkgs;
+    std::string error;
+    if (!manager_outdated(m, &pkgs, &error)) {
+      m.state = ManagerState::Failed;
+      m.error = error;
+      continue;
+    }
+    m.package_count = int(pkgs.size());
+    for (const auto& pkg : pkgs) {
+      std::string n = pkg.name;
+      for (auto& ch : n) ch = char(std::tolower((unsigned char)ch));
+      if (known_names.count(n)) continue;  // system scan already covers it
+      known_names.insert(n);
+      InstalledApp a;
+      a.id = "mgr:" + m.id + ":" + pkg.id;
+      a.name = pkg.name;
+      a.publisher = m.name;
+      a.source = m.id;
+      a.channel = m.name;
+      a.installed_version = pkg.installed_version.empty() ? "unknown" : pkg.installed_version;
+      a.latest_version = pkg.latest_version;
+      a.icon_glyph = pkg.name.substr(0, std::min<size_t>(2, pkg.name.size()));
+      for (auto& ch : a.icon_glyph) ch = char(std::toupper((unsigned char)ch));
+      a.category = AppCategory::Other;
+      a.is_ignored = ignored.count(a.id) > 0;
+      Version latest = Version::parse(pkg.latest_version);
+      Version installed = Version::parse(pkg.installed_version);
+      if (!pkg.latest_version.empty() && latest.valid && installed.valid && latest > installed)
+        a.state = a.is_ignored ? UpdateState::Ignored : UpdateState::UpdateAvailable;
+      else if (!pkg.latest_version.empty() && !installed.valid)
+        a.state = a.is_ignored ? UpdateState::Ignored : UpdateState::UpdateAvailable;
+      else
+        a.state = UpdateState::Unknown;
+      if (a.state == UpdateState::Unknown)
+        a.feed_note = "Listed by " + m.name + "; version comparison unavailable";
+      a.last_checked = std::time(nullptr);
+      apps->push_back(a);
+    }
+  }
+  return managers;
+}
+}  // namespace
 
 void UpdateEngine::handle_job(const Job& job) {
   cancel_requested_.store(false);
@@ -437,10 +604,12 @@ void UpdateEngine::handle_job(const Job& job) {
           a.last_updated = prev.last_updated;
           break;
         }
-        refresh_app(a);
-        progress(total ? 0.1f + 0.85f * float(++i) / float(total) : 0.95f,
+        refresh_app(a, settings.include_prerelease);
+        progress(total ? 0.1f + 0.72f * float(++i) / float(total) : 0.82f,
                  "Checking " + a.name + "…");
       }
+      fresh.managers = scan_managers(settings, &fresh.apps, ignored, progress,
+                                     cancel_requested_);
       fresh.scanning = false;
       fresh.last_scan = std::time(nullptr);
       fresh.scan_progress = 1.0f;
@@ -452,6 +621,8 @@ void UpdateEngine::handle_job(const Job& job) {
         pending_snapshot_ = std::make_unique<AppSnapshot>(std::move(fresh));
       }
       done(cancel_requested_.load() ? "Scan cancelled" : "Scan complete");
+      if (!cancel_requested_.load() && updates > 0 && settings.auto_update_all)
+        enqueue({JobType::UpdateAll, {}, false, {}});
       if (!cancel_requested_.load() && updates > 0)
         notify(std::to_string(updates) + (updates == 1 ? " update available" : " updates available"));
       save_state();
@@ -462,7 +633,7 @@ void UpdateEngine::handle_job(const Job& job) {
       AppSnapshot working = snapshot();
       if (working.apps.empty()) {
         // Nothing scanned yet: a check is a scan.
-        handle_job({JobType::Scan, "quick"});
+        handle_job({JobType::Scan, "quick", false, {}});
         break;
       }
       working.scanning = true;
@@ -470,7 +641,7 @@ void UpdateEngine::handle_job(const Job& job) {
       int i = 0;
       for (auto& a : working.apps) {
         if (cancel_requested_.load()) break;
-        refresh_app(a);
+        refresh_app(a, settings.include_prerelease);
         progress(total ? float(++i) / float(total) : 1.0f, "Checking " + a.name + "…");
       }
       working.scanning = false;
@@ -483,10 +654,18 @@ void UpdateEngine::handle_job(const Job& job) {
         pending_snapshot_ = std::make_unique<AppSnapshot>(std::move(working));
       }
       done(cancel_requested_.load() ? "Check cancelled" : "Check complete");
+      if (!cancel_requested_.load() && updates > 0 && settings.auto_update_all)
+        enqueue({JobType::UpdateAll, {}, false, {}});
       if (!cancel_requested_.load())
         notify(updates == 0 ? "No known updates available"
                             : std::to_string(updates) + " updates available");
       save_state();
+      break;
+    }
+
+    case JobType::OpenExternal: {
+      bool ok = job.flag ? platform::open_url(job.app_id) : platform::open_path(job.app_id);
+      if (!ok) notify("Could not open that location");
       break;
     }
 
@@ -517,14 +696,95 @@ void UpdateEngine::handle_job(const Job& job) {
         } else if (!target.actionable()) {
           e.state = target.state;
           e.add_history = false;
+        } else if (!target.source.empty()) {
+          // Package-manager update: run the manager's upgrade command.
+          std::string pkg_id = target.id.substr(4 + target.source.size() + 1);
+          PackageManager mgr;
+          mgr.id = target.source;
+          mgr.name = target.publisher;
+          mgr.path = platform::find_executable(
+              target.source == "choco" ? "choco" : target.source);
+          if (target.source == "msstore") mgr.path = platform::find_executable("winget");
+          Event op;
+          op.kind = Event::Operation;
+          op.progress = 1.0f;
+          op.text = "Updating " + target.name + " with " + mgr.name + "…";
+          post(op);
+          std::string error;
+          bool ok = !mgr.path.empty() && manager_install(mgr, pkg_id, true, &error);
+          Event op_done;
+          op_done.kind = Event::Operation;
+          op_done.progress = 0.0f;
+          post(op_done);
+          if (ok) {
+            e.state = UpdateState::Done;
+            e.text = "Updated with " + mgr.name + ".";
+            e.history_success = true;
+            ++opened;
+          } else {
+            e.state = UpdateState::Failed;
+            e.text = error.empty() ? "Manager update failed" : error;
+            e.history_success = false;
+            ++failed;
+          }
+        } else if (settings.auto_update_all && !target.installer_url.empty()) {
+          // Install automatically: download the official installer from the
+          // vendor and launch it. Progress + outcome are reported honestly;
+          // a failed download is a failure, never a fake success.
+          Event dl;
+          dl.kind = Event::AppState;
+          dl.app_id = target.id;
+          dl.state = UpdateState::Downloading;
+          dl.progress = 0.05f;
+          post(dl);
+          std::string dir = platform::data_dir() + "/downloads";
+          platform::ensure_dir(dir);
+          std::string ext = ".bin";
+#if defined(_WIN32)
+          ext = ".exe";
+#elif defined(__APPLE__)
+          ext = ".dmg";
+#else
+          ext = ".deb";
+#endif
+          if (target.installer_url.find(".msi") != std::string::npos) ext = ".msi";
+          if (target.installer_url.find(".pkg") != std::string::npos) ext = ".pkg";
+          std::string safe = target.name;
+          for (auto& ch : safe)
+            if (!std::isalnum((unsigned char)ch)) ch = '-';
+          std::string dest = dir + "/" + safe + "-" + target.latest_version + ext;
+          bool downloaded = net::download(target.installer_url, dest, 180000);
+          if (!downloaded) {
+            e.state = UpdateState::Failed;
+            e.text = "Could not download the official " + target.channel + " installer.";
+            e.history_success = false;
+            ++failed;
+          } else {
+            Event ins;
+            ins.kind = Event::AppState;
+            ins.app_id = target.id;
+            ins.state = UpdateState::Installing;
+            ins.progress = 0.9f;
+            post(ins);
+            if (platform::launch_installer(dest)) {
+              e.state = UpdateState::OpenedExternal;
+              e.text = "Downloaded and launched the official " + target.channel +
+                       " installer.";
+              e.history_success = true;
+              ++opened;
+            } else {
+              e.state = UpdateState::Failed;
+              e.text = "Installer downloaded but could not be launched: " + dest;
+              e.history_success = false;
+              ++failed;
+            }
+          }
         } else if (target.update_url.empty()) {
           e.state = UpdateState::Failed;
           e.text = "No official download link is known for this app yet.";
           e.history_success = false;
           ++failed;
         } else if (platform::open_url(target.update_url)) {
-          // Opening the vendor page is all NewLeaf does here. The user runs
-          // the vendor installer; a later scan verifies the new version.
           e.state = UpdateState::OpenedExternal;
           e.text = "Opened the official download page.";
           e.history_success = true;
@@ -539,9 +799,196 @@ void UpdateEngine::handle_job(const Job& job) {
       }
       done(failed ? "Some updates could not be opened" : "Done");
       if (opened > 0)
-        notify(opened == 1 ? "Official download page opened"
-                           : std::to_string(opened) + " official download pages opened");
+        notify(settings.auto_update_all
+                   ? (opened == 1 ? "Official installer launched"
+                                  : std::to_string(opened) + " official installers launched")
+                   : (opened == 1 ? "Official download page opened"
+                                  : std::to_string(opened) + " official download pages opened"));
       save_state();
+      break;
+    }
+    case JobType::ProbeManagers: {
+      auto managers = manager_catalog();
+      for (auto& m : managers) {
+        if (cancel_requested_.load()) break;
+        m.enabled = settings.manager_enabled(m.id);
+        probe_manager(&m);
+      }
+      {
+        std::lock_guard<std::mutex> lk(event_mutex_);
+        pending_managers_ = managers;
+        has_pending_managers_ = true;
+      }
+      Event e;
+      e.kind = Event::Managers;
+      post(e);
+      break;
+    }
+
+    case JobType::CheckManager: {
+      // Per-source check: probe + outdated for one manager, then full scan
+      // merge is overkill; refresh managers list and toast the count.
+      auto managers = manager_catalog();
+      for (auto& m : managers) {
+        m.enabled = settings.manager_enabled(m.id);
+        if (m.id == job.app_id) {
+          probe_manager(&m);
+          if (m.state == ManagerState::Ready && m.id != "installer") {
+            std::vector<ManagerPackage> pkgs;
+            std::string error;
+            if (manager_outdated(m, &pkgs, &error))
+              m.package_count = int(pkgs.size());
+            else {
+              m.state = ManagerState::Failed;
+              m.error = error;
+            }
+          }
+        } else {
+          // Keep existing state where we have it.
+          AppSnapshot cur = snapshot();
+          for (const auto& old : cur.managers)
+            if (old.id == m.id) { m = old; m.enabled = settings.manager_enabled(m.id); }
+        }
+      }
+      {
+        std::lock_guard<std::mutex> lk(event_mutex_);
+        pending_managers_ = managers;
+        has_pending_managers_ = true;
+      }
+      Event e;
+      e.kind = Event::Managers;
+      post(e);
+      break;
+    }
+
+    case JobType::Discover: {
+      uint64_t gen = discover_gen_.load();
+      std::vector<ManagerPackage> results;
+      auto managers = manager_catalog();
+      for (auto& m : managers) {
+        if (cancel_requested_.load() || discover_gen_.load() != gen) break;
+        m.enabled = settings.manager_enabled(m.id);
+        if (!m.enabled || m.id == "installer") continue;
+        probe_manager(&m);
+        if (m.state != ManagerState::Ready) continue;
+        std::vector<ManagerPackage> pkgs;
+        std::string error;
+        if (manager_search(m, job.app_id, &pkgs, &error)) {
+          for (auto& pkg : pkgs) {
+            pkg.manager_id = m.id;
+            results.push_back(pkg);
+          }
+        }
+        if (results.size() >= 120) break;
+      }
+      if (discover_gen_.load() == gen) {
+        std::lock_guard<std::mutex> lk(event_mutex_);
+        pending_discover_ = results;
+        pending_discover_query_ = job.app_id;
+        has_pending_discover_ = true;
+      }
+      Event e;
+      e.kind = Event::Discover;
+      post(e);
+      break;
+    }
+
+    case JobType::InstallPackage: {
+      size_t nl = job.app_id.find('\n');
+      std::string manager_id = job.app_id.substr(0, nl);
+      std::string package_id = nl == std::string::npos ? "" : job.app_id.substr(nl + 1);
+      PackageManager mgr;
+      mgr.id = manager_id;
+      mgr.name = manager_id;
+      for (const auto& c : manager_catalog())
+        if (c.id == manager_id) mgr.name = c.name;
+      mgr.path = platform::find_executable(manager_id == "msstore" ? "winget" : manager_id);
+      Event op;
+      op.kind = Event::Operation;
+      op.progress = 1.0f;
+      op.text = "Installing " + job.extra + " with " + mgr.name + "…";
+      post(op);
+      std::string error;
+      bool ok = !mgr.path.empty() && manager_install(mgr, package_id, false, &error);
+      Event op_done;
+      op_done.kind = Event::Operation;
+      op_done.progress = 0.0f;
+      post(op_done);
+      {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        HistoryEntry h;
+        h.when = std::time(nullptr);
+        h.app_id = "mgr:" + manager_id + ":" + package_id;
+        h.app_name = job.extra;
+        h.success = ok;
+        h.note = ok ? "Installed with " + mgr.name : error;
+        snap_.history.insert(snap_.history.begin(), h);
+      }
+      revision_.fetch_add(1);
+      notify(ok ? "Installed " + job.extra
+                : "Install failed: " + job.extra + " — " + error);
+      save_state();
+      break;
+    }
+
+    case JobType::ExportBundle: {
+      AppSnapshot cur = snapshot();
+      std::vector<ManagerPackage> pkgs;
+      for (const auto& a : cur.apps) {
+        if (a.source.empty()) continue;
+        ManagerPackage p;
+        p.manager_id = a.source;
+        p.id = a.id.substr(4 + a.source.size() + 1);
+        p.name = a.name;
+        p.installed_version = a.installed_version;
+        pkgs.push_back(p);
+      }
+      // Also include manager-known packages from a fresh outdated pass is
+      // overkill; bundle = currently known manager packages.
+      std::string path = platform::config_dir() + "/newleaf-bundle.json";
+      bool ok = platform::write_file(path, bundle_export(pkgs));
+      notify(ok ? "Bundle exported (" + std::to_string(pkgs.size()) +
+                      " packages) to " + path
+                : "Bundle export failed");
+      break;
+    }
+
+    case JobType::ImportBundle: {
+      std::string path = platform::config_dir() + "/newleaf-bundle.json";
+      std::string json;
+      std::vector<ManagerPackage> pkgs;
+      std::string error;
+      if (!platform::read_file(path, &json) || !bundle_import(json, &pkgs, &error)) {
+        notify("Bundle import failed: " +
+               (error.empty() ? std::string("no bundle file at ") + path : error));
+        break;
+      }
+      int installed = 0, failed = 0;
+      for (const auto& pkg : pkgs) {
+        if (cancel_requested_.load()) break;
+        if (!settings.manager_enabled(pkg.manager_id)) continue;
+        PackageManager mgr;
+        mgr.id = pkg.manager_id;
+        mgr.name = pkg.manager_id;
+        mgr.path = platform::find_executable(pkg.manager_id == "msstore" ? "winget"
+                                                                         : pkg.manager_id);
+        Event op;
+        op.kind = Event::Operation;
+        op.progress = 1.0f;
+        op.text = "Installing " + pkg.name + " from bundle…";
+        post(op);
+        std::string err;
+        if (!mgr.path.empty() && manager_install(mgr, pkg.id, false, &err))
+          ++installed;
+        else
+          ++failed;
+      }
+      Event op_done;
+      op_done.kind = Event::Operation;
+      op_done.progress = 0.0f;
+      post(op_done);
+      notify("Bundle import finished: " + std::to_string(installed) + " installed, " +
+             std::to_string(failed) + " failed");
       break;
     }
   }
@@ -573,6 +1020,15 @@ void UpdateEngine::load_state_inner() {
     loaded.minimize_to_tray = extract_bool(s, "minimize_to_tray", loaded.minimize_to_tray);
     loaded.launch_at_login = extract_bool(s, "launch_at_login", loaded.launch_at_login);
     loaded.animations = extract_bool(s, "animations", loaded.animations);
+    loaded.sort_mode = clamp_int(int(extract_int(s, "sort_mode", 0)), 0, 4);
+    loaded.disabled_managers = extract_string(s, "disabled_managers");
+    loaded.notify_summary = extract_bool(s, "notify_summary", loaded.notify_summary);
+    loaded.notify_updates = extract_bool(s, "notify_updates", loaded.notify_updates);
+    loaded.notify_silent_running =
+        extract_bool(s, "notify_silent_running", loaded.notify_silent_running);
+    loaded.notify_failure = extract_bool(s, "notify_failure", loaded.notify_failure);
+    loaded.notify_success = extract_bool(s, "notify_success", loaded.notify_success);
+    loaded.notify_sticky = extract_bool(s, "notify_sticky", loaded.notify_sticky);
     int interval = int(extract_int(s, "check_interval_hours", loaded.check_interval_hours));
     loaded.check_interval_hours =
         (interval == 6 || interval == 12 || interval == 24 || interval == 168) ? interval : 24;
@@ -642,6 +1098,15 @@ void UpdateEngine::save_state_inner() {
     << "  \"minimize_to_tray\": " << (settings.minimize_to_tray ? "true" : "false") << ",\n"
     << "  \"launch_at_login\": " << (settings.launch_at_login ? "true" : "false") << ",\n"
     << "  \"animations\": " << (settings.animations ? "true" : "false") << ",\n"
+    << "  \"sort_mode\": " << settings.sort_mode << ",\n"
+    << "  \"disabled_managers\": \"" << json_escape(settings.disabled_managers) << "\",\n"
+    << "  \"notify_summary\": " << (settings.notify_summary ? "true" : "false") << ",\n"
+    << "  \"notify_updates\": " << (settings.notify_updates ? "true" : "false") << ",\n"
+    << "  \"notify_silent_running\": " << (settings.notify_silent_running ? "true" : "false")
+    << ",\n"
+    << "  \"notify_failure\": " << (settings.notify_failure ? "true" : "false") << ",\n"
+    << "  \"notify_success\": " << (settings.notify_success ? "true" : "false") << ",\n"
+    << "  \"notify_sticky\": " << (settings.notify_sticky ? "true" : "false") << ",\n"
     << "  \"last_scan\": " << (long long)snap.last_scan << "\n"
     << "}\n";
   platform::write_file(dir + kSettingsFile, s.str());
