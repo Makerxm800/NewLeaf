@@ -1,0 +1,795 @@
+import "../assets/fonts/Inter-Regular.ttf";
+import "../assets/fonts/Inter-Medium.ttf";
+import "../assets/fonts/Inter-SemiBold.ttf";
+import "../assets/fonts/Inter-Bold.ttf";
+import { ScrollView } from "std-widgets.slint";
+
+export struct AppRow { id: string, name: string, publisher: string, category: string,
+    cur: string, latest: string, state: string, note: string, source: string,
+    ignored: bool, actionable: bool, has-update: bool, glyph: string, icon: image, has-icon: bool }
+export struct ManagerRow { id: string, name: string, desc: string, state: string,
+    version: string, enabled: bool, count: string, error: string }
+export struct PkgRow { manager: string, manager-name: string, id: string, name: string,
+    cur: string, latest: string, desc: string }
+export struct HistoryRow { when: string, app: string, from-v: string, to-v: string, success: bool, note: string }
+export struct StyleRow { name: string, is-new: bool, selected: bool, c1: color, c2: color, c3: color }
+
+export global Theme {
+    in-out property <color> bg; in-out property <color> surface; in-out property <color> surface2;
+    in-out property <color> border; in-out property <color> text; in-out property <color> muted;
+    in-out property <color> accent; in-out property <color> on-accent; in-out property <color> good;
+    in-out property <color> warn; in-out property <color> bad; in-out property <color> frame;
+    in-out property <color> titlebar; in-out property <color> sidebar; in-out property <color> toggle-off;
+    in-out property <color> input; in-out property <bool> dark: true;
+    in-out property <duration> anim: 160ms;
+}
+
+component Icon inherits Image { width: 18px; height: 18px; colorize: Theme.muted; }
+component NavItem inherits Rectangle {
+    in property <string> label; in property <image> icon; in property <bool> active;
+    in property <string> badge;
+    callback clicked();
+    height: 40px; border-radius: 9px;
+    background: active ? Theme.surface2 : (ta.has-hover ? Theme.surface : transparent);
+    border-width: active ? 1px : 0px; border-color: Theme.border;
+    animate background { duration: Theme.anim; }
+    HorizontalLayout { padding-left: 12px; padding-right: 10px; spacing: 10px; alignment: start;
+        VerticalLayout { alignment: center; Icon { source: icon; colorize: active ? Theme.accent : Theme.muted; } }
+        VerticalLayout { alignment: center; Text { text: label; font-size: 13.5px;
+            font-weight: active ? 600 : 500; color: active ? Theme.text : Theme.muted; } }
+        if badge != "": VerticalLayout { alignment: center;
+            Rectangle { background: Theme.accent; border-radius: 8px; height: 18px; width: 24px;
+                Text { text: badge; font-size: 11px; font-weight: 700; color: Theme.on-accent;
+                    horizontal-alignment: center; vertical-alignment: center; } } }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+component Toggle inherits Rectangle {
+    in property <bool> on; callback toggled(bool);
+    width: 46px; height: 26px; border-radius: 13px;
+    background: on ? Theme.accent : Theme.toggle-off;
+    border-width: 1px; border-color: on ? Theme.accent : Theme.border;
+    animate background { duration: Theme.anim; }
+    knob := Rectangle { width: 20px; height: 20px; border-radius: 10px; y: 2px;
+        x: on ? 23px : 3px; background: Theme.dark ? #ffffff : #ffffff;
+        border-width: 1px; border-color: #00000033;
+        animate x { duration: Theme.anim; easing: ease-in-out; } }
+    TouchArea { clicked => { root.toggled(!root.on); } }
+}
+component ToggleRow inherits Rectangle {
+    in property <string> label; in property <string> sub; in property <bool> on;
+    callback toggled(bool);
+    height: sub == "" ? 44px : 56px; border-radius: 9px;
+    background: ta.has-hover ? Theme.surface2 : transparent;
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; spacing: 12px;
+        VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+            Text { text: label; font-size: 13.5px; font-weight: 550; color: Theme.text; }
+            if sub != "": Text { text: sub; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+        }
+        VerticalLayout { alignment: center; spacing: 2px;
+            Toggle { on: root.on; toggled(v) => { root.toggled(v); } }
+            Text { text: root.on ? "Enabled" : "Disabled"; font-size: 10.5px; color: Theme.muted;
+                horizontal-alignment: center; }
+        }
+    }
+    ta := TouchArea { clicked => { root.toggled(!root.on); } }
+}
+component PrimaryBtn inherits Rectangle {
+    in property <string> label; in property <bool> enabled: true; in property <image> icon;
+    callback clicked();
+    height: 36px; border-radius: 9px; min-width: 118px;
+    background: !enabled ? Theme.toggle-off : (ta.pressed ? Theme.accent.darker(0.18) : ta.has-hover ? Theme.accent.brighter(0.12) : Theme.accent);
+    animate background { duration: Theme.anim; }
+    HorizontalLayout { alignment: center; spacing: 7px; padding-left: 14px; padding-right: 14px;
+        if icon.width > 0: VerticalLayout { alignment: center;
+            Icon { source: icon; colorize: root.enabled ? Theme.on-accent : Theme.text; width: 16px; height: 16px; } }
+        VerticalLayout { alignment: center;
+            Text { text: label; font-size: 13.5px; font-weight: 650; color: root.enabled ? Theme.on-accent : Theme.text; } }
+    }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component GhostBtn inherits Rectangle {
+    in property <string> label; in property <bool> danger: false;
+    callback clicked();
+    height: 32px; border-radius: 8px; min-width: 74px;
+    background: ta.has-hover ? Theme.surface2 : Theme.surface;
+    border-width: 1px; border-color: Theme.border;
+    animate background { duration: Theme.anim; }
+    HorizontalLayout { alignment: center; padding-left: 12px; padding-right: 12px;
+        VerticalLayout { alignment: center;
+            Text { text: label; font-size: 12.5px; font-weight: 550;
+                color: danger ? Theme.bad : Theme.text; } } }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+component Chip inherits Rectangle {
+    in property <string> label; in property <bool> active; callback clicked();
+    height: 30px; border-radius: 15px; min-width: 64px;
+    background: active ? Theme.accent : Theme.surface;
+    border-width: 1px; border-color: active ? Theme.accent : Theme.border;
+    animate background { duration: Theme.anim; }
+    HorizontalLayout { alignment: center; padding-left: 13px; padding-right: 13px;
+        VerticalLayout { alignment: center; Text { text: label; font-size: 12.5px; font-weight: 600;
+            color: active ? Theme.on-accent : Theme.muted; } } }
+    TouchArea { clicked => { root.clicked(); } }
+}
+component CloseX inherits Rectangle {
+    in property <bool> window-x: false; callback clicked();
+    width: window-x ? 46px : 32px; height: window-x ? 40px : 32px;
+    background: ta.has-hover ? (window-x ? #e81123 : Theme.bad) : transparent;
+    animate background { duration: 120ms; }
+    Icon { source: @image-url("../assets/icons/x.svg"); width: 15px; height: 15px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        colorize: ta.has-hover ? #ffffff : Theme.text; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+component WinBtn inherits Rectangle {
+    in property <image> icon; callback clicked();
+    width: 46px; height: 40px;
+    background: ta.has-hover ? Theme.surface2 : transparent;
+    animate background { duration: 120ms; }
+    Icon { source: icon; width: 14px; height: 14px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; colorize: Theme.text; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+component SearchBox inherits Rectangle {
+    in-out property <string> text; in property <string> placeholder;
+    callback edited(string); callback accepted(string);
+    height: 36px; border-radius: 9px; background: Theme.input;
+    border-width: 1px; border-color: Theme.border; min-width: 220px;
+    HorizontalLayout { padding-left: 10px; padding-right: 8px; spacing: 7px;
+        VerticalLayout { alignment: center; Icon { source: @image-url("../assets/icons/search.svg"); width: 15px; height: 15px; } }
+        Rectangle { horizontal-stretch: 1;
+            if root.text == "": Text { text: placeholder; font-size: 13px; color: Theme.muted;
+                vertical-alignment: center; horizontal-alignment: left; height: parent.height; width: parent.width; }
+            edit := TextInput { text <=> root.text; font-size: 13px; color: Theme.text;
+                single-line: true; vertical-alignment: center; height: parent.height; width: parent.width;
+                selection-background-color: Theme.accent; selection-foreground-color: Theme.on-accent;
+                edited => { root.edited(self.text); } accepted => { root.accepted(self.text); } }
+        }
+    }
+}
+component SectionTitle inherits HorizontalLayout {
+    in property <string> label; in property <image> icon;
+    spacing: 8px; padding-top: 14px; padding-bottom: 6px;
+    VerticalLayout { alignment: center; Icon { source: icon; colorize: Theme.accent; width: 16px; height: 16px; } }
+    Text { text: label; font-size: 14px; font-weight: 700; color: Theme.text; }
+}
+component StateBadge inherits Rectangle {
+    in property <string> state;
+    height: 22px; border-radius: 11px; min-width: 84px;
+    background: state == "Update available" ? Theme.accent.with-alpha(0.18)
+        : state == "Up to date" ? Theme.good.with-alpha(0.16)
+        : state == "Failed" ? Theme.bad.with-alpha(0.16)
+        : Theme.surface2;
+    border-width: 1px;
+    border-color: state == "Update available" ? Theme.accent
+        : state == "Up to date" ? Theme.good
+        : state == "Failed" ? Theme.bad : Theme.border;
+    HorizontalLayout { alignment: center; padding-left: 9px; padding-right: 9px;
+        VerticalLayout { alignment: center; Text { text: state; font-size: 11px; font-weight: 650;
+            color: state == "Update available" ? Theme.accent
+                : state == "Up to date" ? Theme.good
+                : state == "Failed" ? Theme.bad : Theme.muted; } } }
+}
+component AppRowView inherits Rectangle {
+    in property <AppRow> app;
+    callback get-update(string); callback toggle-ignore(string);
+    height: 64px; border-radius: 11px; background: Theme.surface;
+    border-width: 1px; border-color: Theme.border;
+    HorizontalLayout { padding: 10px; spacing: 12px;
+        Rectangle { width: 42px; height: 42px; border-radius: 10px; background: Theme.surface2;
+            border-width: 1px; border-color: Theme.border;
+            if app.has-icon: Image { source: app.icon; width: 34px; height: 34px;
+                x: 4px; y: 4px; image-fit: contain; }
+            if !app.has-icon: Text { text: app.glyph; font-size: 17px; font-weight: 700;
+                color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+            HorizontalLayout { spacing: 8px; alignment: start;
+                Text { text: app.name; font-size: 14px; font-weight: 650; color: Theme.text; }
+                if app.category != "": Text { text: app.category; font-size: 11px; color: Theme.muted;
+                    vertical-alignment: center; }
+            }
+            Text { font-size: 12px; color: Theme.muted; overflow: elide;
+                text: app.latest != "" && app.latest != app.cur
+                    ? app.cur + "  →  " + app.latest + (app.publisher != "" ? "   ·   " + app.publisher : "")
+                    : (app.cur != "" ? app.cur : "Version unknown") + (app.note != "" ? "   ·   " + app.note : (app.publisher != "" ? "   ·   " + app.publisher : "")); }
+        }
+        VerticalLayout { alignment: center; StateBadge { state: app.state; } }
+        VerticalLayout { alignment: center;
+            if app.actionable: PrimaryBtn { label: "Get update"; min-width: 104px; height: 34px;
+                clicked => { root.get-update(app.id); } }
+            if !app.actionable && !app.ignored: GhostBtn { label: "Ignore";
+                clicked => { root.toggle-ignore(app.id); } }
+            if app.ignored: GhostBtn { label: "Unignore"; clicked => { root.toggle-ignore(app.id); } }
+        }
+    }
+}
+component PkgRowView inherits Rectangle {
+    in property <PkgRow> pkg; in property <string> action-label;
+    callback action(string, string);
+    height: 58px; border-radius: 11px; background: Theme.surface;
+    border-width: 1px; border-color: Theme.border;
+    HorizontalLayout { padding: 10px; spacing: 12px;
+        Rectangle { width: 38px; height: 38px; border-radius: 9px; background: Theme.surface2;
+            border-width: 1px; border-color: Theme.border;
+            Icon { source: @image-url("../assets/icons/package.svg"); colorize: Theme.accent;
+                x: 10px; y: 10px; } }
+        VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+            Text { text: pkg.name; font-size: 13.5px; font-weight: 650; color: Theme.text; overflow: elide; }
+            Text { font-size: 12px; color: Theme.muted; overflow: elide;
+                text: pkg.manager-name + (pkg.cur != "" && pkg.latest != "" ? "   ·   " + pkg.cur + "  →  " + pkg.latest
+                    : pkg.latest != "" ? "   ·   " + pkg.latest : "") + (pkg.desc != "" && pkg.desc != pkg.name ? "   ·   " + pkg.desc : ""); }
+        }
+        VerticalLayout { alignment: center;
+            PrimaryBtn { label: action-label; min-width: 92px; height: 34px;
+                clicked => { root.action(pkg.manager, pkg.id); } } }
+    }
+}
+component EmptyState inherits VerticalLayout {
+    in property <string> title; in property <string> sub;
+    alignment: center; spacing: 6px; padding: 32px;
+    Icon { source: @image-url("../assets/icons/leaf.svg"); width: 34px; height: 34px;
+        colorize: Theme.accent; horizontal-alignment: center; }
+    Text { text: title; font-size: 15px; font-weight: 650; color: Theme.text; horizontal-alignment: center; }
+    Text { text: sub; font-size: 12.5px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+}
+
+export component AppWindow inherits Window {
+    title: "NewLeaf";
+    no-frame: true;
+    background: Theme.frame;
+    default-font-family: "Inter";
+    preferred-width: 1180px; preferred-height: 760px;
+    min-width: 900px; min-height: 600px;
+
+    in-out property <int> tab: 0;
+    in-out property <bool> settings-open: false;
+    in-out property <bool> busy: false;
+    in-out property <string> busy-text;
+    in-out property <float> progress: 0;
+    in-out property <bool> show-progress: false;
+    in-out property <bool> can-cancel: false;
+    in-out property <string> toast;
+    in-out property <string> summary-line;
+    in-out property <string> last-checked;
+    in-out property <string> updates-badge;
+    in-out property <[AppRow]> overview-apps;
+    in-out property <[AppRow]> my-apps;
+    in-out property <[ManagerRow]> managers;
+    in-out property <[PkgRow]> outdated-pkgs;
+    in-out property <[PkgRow]> discover-results;
+    in-out property <[HistoryRow]> history;
+    in-out property <[StyleRow]> styles;
+    in-out property <string> sort-label: "Status";
+    in-out property <bool> sort-open: false;
+    in-out property <string> my-query;
+    in-out property <string> my-filter: "All";
+    in-out property <string> discover-query;
+    in-out property <bool> discover-busy: false;
+    in-out property <string> discover-note;
+    in-out property <string> bundle-path;
+    // settings
+    in-out property <string> appearance: "Device";
+    in-out property <string> style-name;
+    in-out property <bool> s-auto-check: true;
+    in-out property <string> s-interval: "Daily";
+    in-out property <bool> s-auto-install: false;
+    in-out property <bool> s-prerelease: false;
+    in-out property <bool> s-animations: true;
+    in-out property <bool> s-tray: false;
+    in-out property <bool> s-launch-login: false;
+    in-out property <bool> s-notifications: true;
+    in-out property <bool> s-notify-summary: true;
+    in-out property <bool> s-notify-updates: true;
+    in-out property <bool> s-notify-silent: false;
+    in-out property <bool> s-notify-failure: true;
+    in-out property <bool> s-notify-success: true;
+    in-out property <bool> s-notify-sticky: false;
+    in-out property <string> saved-text;
+    in-out property <string> settings-query;
+    in-out property <bool> show-appearance: true;
+    in-out property <bool> show-updates: true;
+    in-out property <bool> show-managers-sec: true;
+    in-out property <bool> show-notifications: true;
+    in-out property <bool> show-behavior: true;
+    in-out property <bool> show-about: true;
+    in-out property <string> self-update-text: "NewLeaf 2.0.0";
+    in-out property <bool> self-update-ready: false;
+    in-out property <string> error-title;
+    in-out property <string> error-body;
+
+    callback check-updates();
+    callback cancel-operation();
+    callback get-update(string);
+    callback toggle-ignore(string);
+    callback sort-changed(int);
+    callback my-search(string, string);
+    callback discover-search(string);
+    callback pkg-action(string, string, bool);
+    callback update-all();
+    callback manager-toggle(string, bool);
+    callback manager-check(string);
+    callback bundle-export(string);
+    callback bundle-import(string);
+    callback clear-history();
+    callback setting-changed(string, string);
+    callback appearance-changed(string);
+    callback style-changed(string);
+    callback settings-search(string);
+    callback self-update-check();
+    callback self-update-install();
+    callback open-url(string);
+    callback drag-window();
+    callback resize-window(string);
+    callback minimize-window();
+    callback maximize-window();
+    callback close-window();
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.settings-open) { root.settings-open = false; return accept; }
+                if (root.sort-open) { root.sort-open = false; return accept; }
+                if (root.error-title != "") { root.error-title = ""; return accept; }
+            }
+            return reject;
+        }
+        // Outside frame: follows mode/style, never leftover grey.
+        Rectangle {
+            background: Theme.bg; border-radius: 11px; border-width: 2px; border-color: Theme.frame;
+            clip: true;
+            animate background { duration: Theme.anim; }
+            animate border-color { duration: Theme.anim; }
+            VerticalLayout {
+                // Titlebar (custom, one set of controls)
+                Rectangle { height: 42px; background: Theme.titlebar;
+                    animate background { duration: Theme.anim; }
+                    drag := TouchArea { height: 42px;
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.drag-window(); } }
+                        double-clicked => { root.maximize-window(); } }
+                    HorizontalLayout { padding-left: 14px; spacing: 9px;
+                        VerticalLayout { alignment: center;
+                            Image { source: @image-url("../assets/icon-1024.png"); width: 22px; height: 22px; } }
+                        VerticalLayout { alignment: center;
+                            Text { text: "NewLeaf"; font-size: 13.5px; font-weight: 700; color: Theme.text; } }
+                        VerticalLayout { alignment: center;
+                            Text { text: "software updater"; font-size: 11.5px; color: Theme.muted; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center;
+                            Rectangle { width: 34px; height: 34px; border-radius: 17px;
+                                background: gear-ta.has-hover ? Theme.surface2 : transparent;
+                                border-width: 1px; border-color: Theme.border;
+                                animate background { duration: Theme.anim; }
+                                Icon { source: @image-url("../assets/icons/gear.svg"); width: 18px; height: 18px;
+                                    x: 8px; y: 8px; colorize: Theme.text; }
+                                gear-ta := TouchArea { clicked => { root.settings-open = !root.settings-open; } } } }
+                        WinBtn { icon: @image-url("../assets/icons/minus.svg"); clicked => { root.minimize-window(); } }
+                        WinBtn { icon: @image-url("../assets/icons/square.svg"); clicked => { root.maximize-window(); } }
+                        CloseX { window-x: true; clicked => { root.close-window(); } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                }
+                HorizontalLayout {
+                    // Sidebar
+                    Rectangle { width: 204px; background: Theme.sidebar;
+                        animate background { duration: Theme.anim; }
+                        VerticalLayout { padding: 14px; spacing: 5px;
+                            Text { text: "UPDATES"; font-size: 10.5px; font-weight: 700; color: Theme.muted; }
+                            NavItem { label: "Overview"; icon: @image-url("../assets/icons/grid.svg");
+                                active: root.tab == 0; badge: root.updates-badge;
+                                clicked => { root.tab = 0; } }
+                            NavItem { label: "My apps"; icon: @image-url("../assets/icons/box.svg");
+                                active: root.tab == 1; clicked => { root.tab = 1; } }
+                            NavItem { label: "Discover"; icon: @image-url("../assets/icons/compass.svg");
+                                active: root.tab == 2; clicked => { root.tab = 2; } }
+                            NavItem { label: "Package managers"; icon: @image-url("../assets/icons/layers.svg");
+                                active: root.tab == 3; clicked => { root.tab = 3; } }
+                            NavItem { label: "Activity"; icon: @image-url("../assets/icons/clock.svg");
+                                active: root.tab == 4; clicked => { root.tab = 4; } }
+                            Rectangle { vertical-stretch: 1; }
+                            Rectangle { border-radius: 10px; background: Theme.surface;
+                                border-width: 1px; border-color: Theme.border;
+                                VerticalLayout { padding: 11px; spacing: 3px;
+                                    Text { text: root.summary-line; font-size: 12.5px; font-weight: 650;
+                                        color: Theme.text; wrap: word-wrap; }
+                                    Text { text: root.last-checked; font-size: 11.5px; color: Theme.muted; wrap: word-wrap; }
+                                } }
+                        }
+                        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.border; }
+                    }
+                    // Main
+                    VerticalLayout { horizontal-stretch: 1;
+                        // Header: exactly one Check for updates button
+                        HorizontalLayout { padding: 16px; padding-bottom: 8px; spacing: 12px;
+                            VerticalLayout { spacing: 2px; horizontal-stretch: 1;
+                                Text { font-size: 21px; font-weight: 750; color: Theme.text;
+                                    text: root.tab == 0 ? "Overview" : root.tab == 1 ? "My apps"
+                                        : root.tab == 2 ? "Discover" : root.tab == 3 ? "Package managers" : "Activity"; }
+                                Text { font-size: 12.5px; color: Theme.muted;
+                                    text: root.busy ? root.busy-text
+                                        : root.tab == 0 ? "Apps with a known update status, checked against official feeds"
+                                        : root.tab == 1 ? "Every app NewLeaf found on this machine"
+                                        : root.tab == 2 ? "Search packages across your enabled managers"
+                                        : root.tab == 3 ? "Sources NewLeaf can check, update and install from"
+                                        : "Downloads, installs and failures"; }
+                            }
+                            if root.tab == 0: VerticalLayout { alignment: center;
+                                Rectangle { height: 36px; min-width: 128px; border-radius: 9px;
+                                    background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                                    HorizontalLayout { alignment: center; padding-left: 12px; padding-right: 12px; spacing: 6px;
+                                        VerticalLayout { alignment: center;
+                                            Text { text: "Sort: " + root.sort-label; font-size: 12.5px; font-weight: 600; color: Theme.text; } }
+                                        VerticalLayout { alignment: center;
+                                            Text { text: "▾"; font-size: 12px; color: Theme.muted; } }
+                                    }
+                                    TouchArea { clicked => { root.sort-open = !root.sort-open; } }
+                                } }
+                            VerticalLayout { alignment: center;
+                                PrimaryBtn { label: root.busy ? "Checking…" : "Check for updates";
+                                    icon: @image-url("../assets/icons/refresh.svg");
+                                    enabled: !root.busy; min-width: 168px;
+                                    clicked => { root.check-updates(); } } }
+                        }
+                        if root.show-progress: HorizontalLayout { padding-left: 16px; padding-right: 16px; spacing: 10px;
+                            Rectangle { height: 6px; border-radius: 3px; background: Theme.surface2; horizontal-stretch: 1;
+                                Rectangle { height: 6px; border-radius: 3px; background: Theme.accent;
+                                    width: parent.width * root.progress;
+                                    animate width { duration: Theme.anim; } } }
+                            if root.can-cancel: GhostBtn { label: "Cancel"; danger: true; height: 26px;
+                                clicked => { root.cancel-operation(); } }
+                        }
+                        // Pages
+                        Rectangle { vertical-stretch: 1;
+                            if root.tab == 0: ScrollView {
+                                VerticalLayout { padding: 16px; padding-top: 8px; spacing: 9px;
+                                    if root.overview-apps.length == 0 && !root.busy:
+                                        EmptyState { title: "Nothing checked yet";
+                                            sub: "Press Check for updates. NewLeaf scans installed apps and checks official feeds and enabled package managers."; }
+                                    for app in root.overview-apps: AppRowView { app: app;
+                                        get-update(id) => { root.get-update(id); }
+                                        toggle-ignore(id) => { root.toggle-ignore(id); } }
+                                } }
+                            if root.tab == 1: VerticalLayout {
+                                HorizontalLayout { padding: 16px; padding-top: 6px; padding-bottom: 8px; spacing: 8px;
+                                    SearchBox { text <=> root.my-query; placeholder: "Search my apps…"; horizontal-stretch: 1;
+                                        edited(q) => { root.my-search(q, root.my-filter); } }
+                                    for f in ["All", "Updates", "Up to date", "Unknown", "Ignored"]:
+                                        Chip { label: f; active: root.my-filter == f;
+                                            clicked => { root.my-filter = f; root.my-search(root.my-query, f); } }
+                                }
+                                ScrollView { vertical-stretch: 1;
+                                    VerticalLayout { padding: 16px; padding-top: 4px; spacing: 9px;
+                                        if root.my-apps.length == 0:
+                                            EmptyState { title: "No apps match";
+                                                sub: "Try another search, or run Check for updates to scan this machine."; }
+                                        for app in root.my-apps: AppRowView { app: app;
+                                            get-update(id) => { root.get-update(id); }
+                                            toggle-ignore(id) => { root.toggle-ignore(id); } }
+                                    } }
+                            }
+                            if root.tab == 2: VerticalLayout {
+                                HorizontalLayout { padding: 16px; padding-top: 6px; padding-bottom: 8px; spacing: 10px;
+                                    SearchBox { text <=> root.discover-query; placeholder: "Search packages, e.g. firefox…";
+                                        horizontal-stretch: 1;
+                                        accepted(q) => { root.discover-search(q); } }
+                                    PrimaryBtn { label: root.discover-busy ? "Searching…" : "Search";
+                                        icon: @image-url("../assets/icons/search.svg");
+                                        enabled: !root.discover-busy;
+                                        clicked => { root.discover-search(root.discover-query); } }
+                                }
+                                if root.discover-note != "": Text { text: root.discover-note; font-size: 12.5px;
+                                    color: Theme.muted; }
+                                ScrollView { vertical-stretch: 1;
+                                    VerticalLayout { padding: 16px; padding-top: 6px; spacing: 9px;
+                                        if root.discover-results.length == 0 && !root.discover-busy:
+                                            EmptyState { title: "Discover new packages";
+                                                sub: "Search runs across every enabled package manager. Install uses that manager's real command."; }
+                                        for pkg in root.discover-results: PkgRowView { pkg: pkg; action-label: "Install";
+                                            action(m, id) => { root.pkg-action(m, id, false); } }
+                                    } }
+                            }
+                            if root.tab == 3: ScrollView {
+                                VerticalLayout { padding: 16px; padding-top: 8px; spacing: 9px;
+                                    HorizontalLayout { spacing: 10px;
+                                        Text { text: "Outdated packages"; font-size: 15px; font-weight: 700;
+                                            color: Theme.text; horizontal-stretch: 1; vertical-alignment: center; }
+                                        PrimaryBtn { label: "Update all"; icon: @image-url("../assets/icons/download.svg");
+                                            enabled: root.outdated-pkgs.length > 0 && !root.busy;
+                                            clicked => { root.update-all(); } }
+                                    }
+                                    if root.outdated-pkgs.length == 0:
+                                        Text { text: "No outdated manager packages found on the last check.";
+                                            font-size: 12.5px; color: Theme.muted; }
+                                    for pkg in root.outdated-pkgs: PkgRowView { pkg: pkg; action-label: "Update";
+                                        action(m, id) => { root.pkg-action(m, id, true); } }
+                                    SectionTitle { label: "Managers"; icon: @image-url("../assets/icons/layers.svg"); }
+                                    for m in root.managers: Rectangle {
+                                        height: 62px; border-radius: 11px; background: Theme.surface;
+                                        border-width: 1px; border-color: Theme.border;
+                                        HorizontalLayout { padding: 10px; spacing: 12px;
+                                            Rectangle { width: 38px; height: 38px; border-radius: 9px;
+                                                background: Theme.surface2; border-width: 1px; border-color: Theme.border;
+                                                Icon { source: @image-url("../assets/icons/layers.svg");
+                                                    colorize: m.enabled ? Theme.accent : Theme.muted; x: 10px; y: 10px; } }
+                                            VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+                                                HorizontalLayout { spacing: 8px; alignment: start;
+                                                    Text { text: m.name; font-size: 13.5px; font-weight: 650; color: Theme.text; }
+                                                    Text { text: m.state + (m.version != "" ? "  ·  " + m.version : "");
+                                                        font-size: 11.5px; font-weight: 650; vertical-alignment: center;
+                                                        color: m.state == "Ready" ? Theme.good
+                                                            : m.state == "Failed" ? Theme.bad : Theme.muted; }
+                                                }
+                                                Text { font-size: 12px; color: Theme.muted; overflow: elide;
+                                                    text: m.desc + (m.count != "" ? "   ·   " + m.count : "")
+                                                        + (m.error != "" ? "   ·   " + m.error : ""); }
+                                            }
+                                            VerticalLayout { alignment: center;
+                                                GhostBtn { label: "Check"; clicked => { root.manager-check(m.id); } } }
+                                            VerticalLayout { alignment: center; spacing: 2px;
+                                                Toggle { on: m.enabled;
+                                                    toggled(v) => { root.manager-toggle(m.id, v); } }
+                                                Text { text: m.enabled ? "Enabled" : "Disabled"; font-size: 10.5px;
+                                                    color: Theme.muted; horizontal-alignment: center; }
+                                            }
+                                        }
+                                    }
+                                    SectionTitle { label: "Bundles"; icon: @image-url("../assets/icons/package.svg"); }
+                                    Text { text: "Export your manager packages to a JSON bundle, or import one from another machine.";
+                                        font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+                                    HorizontalLayout { spacing: 10px;
+                                        SearchBox { text <=> root.bundle-path; placeholder: "Bundle file path…";
+                                            horizontal-stretch: 1; }
+                                        GhostBtn { label: "Export bundle"; height: 36px;
+                                            clicked => { root.bundle-export(root.bundle-path); } }
+                                        GhostBtn { label: "Import bundle"; height: 36px;
+                                            clicked => { root.bundle-import(root.bundle-path); } }
+                                    }
+                                } }
+                            if root.tab == 4: VerticalLayout {
+                                HorizontalLayout { padding: 16px; padding-top: 6px; padding-bottom: 4px;
+                                    Rectangle { horizontal-stretch: 1; }
+                                    GhostBtn { label: "Clear history"; danger: true;
+                                        clicked => { root.clear-history(); } }
+                                }
+                                ScrollView { vertical-stretch: 1;
+                                    VerticalLayout { padding: 16px; padding-top: 4px; spacing: 9px;
+                                        if root.history.length == 0:
+                                            EmptyState { title: "No activity yet";
+                                                sub: "Downloads opened, installs and failures will be recorded here."; }
+                                        for h in root.history: Rectangle {
+                                            height: 56px; border-radius: 11px; background: Theme.surface;
+                                            border-width: 1px; border-color: Theme.border;
+                                            HorizontalLayout { padding: 10px; spacing: 12px;
+                                                Rectangle { width: 34px; height: 34px; border-radius: 17px;
+                                                    background: h.success ? Theme.good.with-alpha(0.16) : Theme.bad.with-alpha(0.16);
+                                                    Icon { source: h.success ? @image-url("../assets/icons/check.svg")
+                                                            : @image-url("../assets/icons/x.svg");
+                                                        colorize: h.success ? Theme.good : Theme.bad;
+                                                        width: 16px; height: 16px; x: 9px; y: 9px; } }
+                                                VerticalLayout { alignment: center; spacing: 2px; horizontal-stretch: 1;
+                                                    Text { font-size: 13.5px; font-weight: 650; color: Theme.text; overflow: elide;
+                                                        text: h.app + (h.from-v != "" ? "   " + h.from-v + "  →  " + h.to-v : ""); }
+                                                    Text { text: h.note; font-size: 12px; color: Theme.muted; overflow: elide; }
+                                                }
+                                                VerticalLayout { alignment: center;
+                                                    Text { text: h.when; font-size: 11.5px; color: Theme.muted; } }
+                                            }
+                                        }
+                                    } }
+                            }
+                        }
+                    }
+                }
+            }
+            // Sort menu
+            if root.sort-open: Rectangle { background: #00000055;
+                TouchArea { clicked => { root.sort-open = false; } }
+                Rectangle { x: parent.width - 330px; y: 96px; width: 190px; height: 196px;
+                    border-radius: 11px; background: Theme.surface; border-width: 1px; border-color: Theme.border;
+                    VerticalLayout { padding: 6px; spacing: 2px;
+                        for item[idx] in ["Status", "Name A–Z", "Name Z–A", "Version", "Last checked"]:
+                            Rectangle { height: 34px; border-radius: 8px;
+                                background: it-ta.has-hover ? Theme.surface2 : transparent;
+                                HorizontalLayout { padding-left: 11px; spacing: 8px;
+                                    VerticalLayout { alignment: center;
+                                        Text { text: item; font-size: 13px; font-weight: 550; color: Theme.text; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.sort-label == item: VerticalLayout { alignment: center;
+                                        Icon { source: @image-url("../assets/icons/check.svg");
+                                            colorize: Theme.accent; width: 15px; height: 15px; } }
+                                    Rectangle { width: 6px; }
+                                }
+                                it-ta := TouchArea { clicked => {
+                                    root.sort-label = item; root.sort-open = false; root.sort-changed(idx); } }
+                            }
+                    }
+                }
+            }
+            // Settings popup (gear) — never a tab, never a window
+            if root.settings-open: Rectangle { background: #00000066;
+                TouchArea { clicked => { root.settings-open = false; } }
+                Rectangle { x: parent.width - 520px; y: 54px; width: 492px; height: parent.height - 82px;
+                    border-radius: 14px; background: Theme.bg; border-width: 1px; border-color: Theme.frame;
+                    clip: true;
+                    TouchArea { } // swallow clicks inside
+                    VerticalLayout {
+                        HorizontalLayout { padding: 16px; padding-bottom: 8px; spacing: 10px;
+                            Icon { source: @image-url("../assets/icons/gear.svg"); colorize: Theme.accent; }
+                            Text { text: "Settings"; font-size: 17px; font-weight: 750; color: Theme.text;
+                                horizontal-stretch: 1; }
+                            if root.saved-text != "": Text { text: root.saved-text; font-size: 12px;
+                                font-weight: 650; color: Theme.good; vertical-alignment: center; }
+                            CloseX { clicked => { root.settings-open = false; } }
+                        }
+                        HorizontalLayout { padding-left: 16px; padding-right: 16px; padding-bottom: 6px;
+                            SearchBox { text <=> root.settings-query; placeholder: "Search settings…";
+                                horizontal-stretch: 1; edited(q) => { root.settings-search(q); } }
+                        }
+                        ScrollView { vertical-stretch: 1;
+                            VerticalLayout { padding: 16px; padding-top: 4px; spacing: 4px;
+                                if root.show-appearance: VerticalLayout { spacing: 4px;
+                                    SectionTitle { label: "Appearance"; icon: @image-url("../assets/icons/palette.svg"); }
+                                    HorizontalLayout { spacing: 8px;
+                                        for mode in ["Dark", "Light", "Device"]:
+                                            Chip { label: mode; active: root.appearance == mode; horizontal-stretch: 1;
+                                                clicked => { root.appearance = mode; root.appearance-changed(mode); } }
+                                    }
+                                    Text { text: "Style · Optional"; font-size: 13px; font-weight: 700;
+                                        color: Theme.text; }
+                                    Text { text: "One list — pick a look, or tap again for the plain NewLeaf look.";
+                                        font-size: 11.5px; color: Theme.muted; }
+                                    for s in root.styles: Rectangle {
+                                        height: 48px; border-radius: 10px;
+                                        background: s.selected ? Theme.surface2 : Theme.surface;
+                                        border-width: s.selected ? 2px : 1px;
+                                        border-color: s.selected ? Theme.accent : Theme.border;
+                                        HorizontalLayout { padding: 9px; spacing: 11px;
+                                            HorizontalLayout { spacing: 4px;
+                                                Rectangle { width: 26px; height: 26px; border-radius: 8px; background: s.c1;
+                                                    border-width: 1px; border-color: Theme.border; }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 8px; background: s.c2;
+                                                    border-width: 1px; border-color: Theme.border; }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 8px; background: s.c3;
+                                                    border-width: 1px; border-color: Theme.border; }
+                                            }
+                                            VerticalLayout { alignment: center;
+                                                Text { text: s.name; font-size: 13.5px; font-weight: 650; color: Theme.text; } }
+                                            if s.is-new: VerticalLayout { alignment: center;
+                                                Rectangle { height: 19px; width: 40px; border-radius: 6px;
+                                                    background: Theme.accent;
+                                                    Text { text: "NEW"; font-size: 10px; font-weight: 800;
+                                                        color: Theme.on-accent; horizontal-alignment: center;
+                                                        vertical-alignment: center; } } }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if s.selected: VerticalLayout { alignment: center;
+                                                Icon { source: @image-url("../assets/icons/check.svg");
+                                                    colorize: Theme.accent; } }
+                                        }
+                                        TouchArea { clicked => { root.style-changed(s.selected ? "" : s.name); } }
+                                    }
+                                    ToggleRow { label: "Animations"; sub: "Smooth transitions; off also respects reduced motion";
+                                        on: root.s-animations;
+                                        toggled(v) => { root.s-animations = v; root.setting-changed("animations", v ? "1" : "0"); } }
+                                }
+                                if root.show-updates: VerticalLayout { spacing: 4px;
+                                    SectionTitle { label: "Updates"; icon: @image-url("../assets/icons/refresh.svg"); }
+                                    ToggleRow { label: "Automatic checks"; sub: "Look for new versions in the background";
+                                        on: root.s-auto-check;
+                                        toggled(v) => { root.s-auto-check = v; root.setting-changed("auto_check", v ? "1" : "0"); } }
+                                    HorizontalLayout { spacing: 8px; padding-left: 10px;
+                                        Text { text: "Check every"; font-size: 13px; color: Theme.text;
+                                            vertical-alignment: center; horizontal-stretch: 1; }
+                                        for iv in ["6 hours", "12 hours", "Daily", "Weekly"]:
+                                            Chip { label: iv; active: root.s-interval == iv;
+                                                clicked => { root.s-interval = iv; root.setting-changed("interval", iv); } }
+                                    }
+                                    ToggleRow { label: "Install updates automatically";
+                                        sub: "Download the official installer and launch it on Get update";
+                                        on: root.s-auto-install;
+                                        toggled(v) => { root.s-auto-install = v; root.setting-changed("auto_install", v ? "1" : "0"); } }
+                                    ToggleRow { label: "Include pre-releases";
+                                        sub: "Check Chrome, Edge and Firefox Beta channels instead of Stable";
+                                        on: root.s-prerelease;
+                                        toggled(v) => { root.s-prerelease = v; root.setting-changed("prerelease", v ? "1" : "0"); } }
+                                }
+                                if root.show-managers-sec: VerticalLayout { spacing: 4px;
+                                    SectionTitle { label: "Package managers"; icon: @image-url("../assets/icons/layers.svg"); }
+                                    Text { text: "Enable or disable sources in the Package managers tab. Disabled managers are never checked or searched.";
+                                        font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                    GhostBtn { label: "Open Package managers";
+                                        clicked => { root.settings-open = false; root.tab = 3; } }
+                                }
+                                if root.show-notifications: VerticalLayout { spacing: 4px;
+                                    SectionTitle { label: "Notifications"; icon: @image-url("../assets/icons/bell.svg"); }
+                                    ToggleRow { label: "Notifications"; sub: "In-app toasts, plus desktop notifications where supported";
+                                        on: root.s-notifications;
+                                        toggled(v) => { root.s-notifications = v; root.setting-changed("notifications", v ? "1" : "0"); } }
+                                    ToggleRow { label: "Summary when a check finishes"; on: root.s-notify-summary;
+                                        toggled(v) => { root.s-notify-summary = v; root.setting-changed("notify_summary", v ? "1" : "0"); } }
+                                    ToggleRow { label: "When updates are available"; on: root.s-notify-updates;
+                                        toggled(v) => { root.s-notify-updates = v; root.setting-changed("notify_updates", v ? "1" : "0"); } }
+                                    ToggleRow { label: "Silent while an operation runs"; on: root.s-notify-silent;
+                                        toggled(v) => { root.s-notify-silent = v; root.setting-changed("notify_silent", v ? "1" : "0"); } }
+                                    ToggleRow { label: "When something fails"; on: root.s-notify-failure;
+                                        toggled(v) => { root.s-notify-failure = v; root.setting-changed("notify_failure", v ? "1" : "0"); } }
+                                    ToggleRow { label: "When an update succeeds"; on: root.s-notify-success;
+                                        toggled(v) => { root.s-notify-success = v; root.setting-changed("notify_success", v ? "1" : "0"); } }
+                                    ToggleRow { label: "Keep update notifications until dismissed"; on: root.s-notify-sticky;
+                                        toggled(v) => { root.s-notify-sticky = v; root.setting-changed("notify_sticky", v ? "1" : "0"); } }
+                                }
+                                if root.show-behavior: VerticalLayout { spacing: 4px;
+                                    SectionTitle { label: "Behavior"; icon: @image-url("../assets/icons/sliders.svg"); }
+                                    ToggleRow { label: "Minimize to tray";
+                                        sub: "Windows tray icon with Open / Check / Quit; honest minimize elsewhere";
+                                        on: root.s-tray;
+                                        toggled(v) => { root.s-tray = v; root.setting-changed("tray", v ? "1" : "0"); } }
+                                    ToggleRow { label: "Launch at login"; sub: "Start NewLeaf when you sign in";
+                                        on: root.s-launch-login;
+                                        toggled(v) => { root.s-launch-login = v; root.setting-changed("launch_login", v ? "1" : "0"); } }
+                                }
+                                if root.show-about: VerticalLayout { spacing: 6px;
+                                    SectionTitle { label: "About"; icon: @image-url("../assets/icons/info.svg"); }
+                                    Text { text: root.self-update-text; font-size: 13px; font-weight: 600;
+                                        color: Theme.text; wrap: word-wrap; }
+                                    Text { text: "A clean, honest software updater. Unknown means no official feed — NewLeaf never pretends an app is up to date.";
+                                        font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                    HorizontalLayout { spacing: 10px;
+                                        GhostBtn { label: "Check for NewLeaf update"; height: 36px;
+                                            clicked => { root.self-update-check(); } }
+                                        if root.self-update-ready:
+                                            PrimaryBtn { label: "Install & restart"; height: 36px;
+                                                clicked => { root.self-update-install(); } }
+                                        GhostBtn { label: "GitHub"; height: 36px;
+                                            clicked => { root.open-url("https://github.com/Makerxm800/NewLeaf"); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Error dialog
+            if root.error-title != "": Rectangle { background: #00000077;
+                TouchArea { }
+                Rectangle { x: (parent.width - 440px) / 2; y: (parent.height - 210px) / 2;
+                    width: 440px; height: 210px; border-radius: 14px; background: Theme.bg;
+                    border-width: 1px; border-color: Theme.bad;
+                    VerticalLayout { padding: 20px; spacing: 10px;
+                        HorizontalLayout { spacing: 10px;
+                            Text { text: root.error-title; font-size: 16px; font-weight: 750;
+                                color: Theme.text; horizontal-stretch: 1; }
+                            CloseX { clicked => { root.error-title = ""; } }
+                        }
+                        Text { text: root.error-body; font-size: 13px; color: Theme.muted; wrap: word-wrap;
+                            vertical-stretch: 1; }
+                        HorizontalLayout { alignment: end;
+                            PrimaryBtn { label: "OK"; clicked => { root.error-title = ""; } } }
+                    }
+                }
+            }
+            // Toast (single, replaces — never stacks)
+            if root.toast != "": Rectangle { x: (parent.width - 460px) / 2; y: parent.height - 64px;
+                width: 460px; height: 44px; border-radius: 11px; background: Theme.surface;
+                border-width: 1px; border-color: Theme.accent;
+                HorizontalLayout { padding-left: 14px; padding-right: 8px; spacing: 10px;
+                    VerticalLayout { alignment: center;
+                        Icon { source: @image-url("../assets/icons/leaf.svg"); colorize: Theme.accent;
+                            width: 16px; height: 16px; } }
+                    VerticalLayout { alignment: center; horizontal-stretch: 1;
+                        Text { text: root.toast; font-size: 12.5px; font-weight: 600; color: Theme.text;
+                            overflow: elide; } }
+                    VerticalLayout { alignment: center;
+                        CloseX { clicked => { root.toast = ""; } } }
+                }
+            }
+            // Resize edges
+            TouchArea { x: 0; width: 6px; height: parent.height; mouse-cursor: ew-resize;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.resize-window("left"); } } }
+            TouchArea { x: parent.width - 6px; width: 6px; height: parent.height; mouse-cursor: ew-resize;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.resize-window("right"); } } }
+            TouchArea { y: parent.height - 6px; height: 6px; width: parent.width; mouse-cursor: ns-resize;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.resize-window("bottom"); } } }
+        }
+    }
+}
