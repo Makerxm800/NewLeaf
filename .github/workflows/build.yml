@@ -4,188 +4,167 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  windows:
-    name: Windows (x64)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      # Static CRT (/MT): the v1.0.0 x64 exe used the DLL CRT and would not
-      # start on machines without the VC++ redistributable. CMakeLists now
-      # defaults MSVC to the static runtime; pass it explicitly too so the
-      # intent is visible and cannot regress silently.
-      - name: MSVC environment (x64)
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } }
-      - name: Configure
-        run: >-
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DNL_BUILD_HARNESS=OFF
-          -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
-          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-      - name: Build
-        run: cmake --build build --parallel 4
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-      - name: Verify no VC++ runtime DLL dependency
-        shell: pwsh
-        run: |
-          $deps = & dumpbin /dependents build\NewLeaf.exe | Out-String
-          Write-Host $deps
-          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') {
-            throw 'NewLeaf.exe depends on the VC++ runtime DLLs; static CRT regressed'
-          }
-      - name: Package
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build\NewLeaf.exe dist\NewLeaf-Windows-x64.exe
-      - uses: actions/upload-artifact@v7
-        with:
-          name: NewLeaf-Windows-x64
-          path: dist/NewLeaf-Windows-x64.exe
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
-  windows-x86:
-    name: Windows (x86, 32-bit)
-    runs-on: windows-latest
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check + test (lean, compiles native code)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # 32-bit MSVC environment so the exe runs on low-end / older laptops.
-      # Static CRT (/MT) so no VC++ redistributable install is needed.
-      - name: MSVC environment (x86)
-        shell: pwsh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
         run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars32.bat`" && set" | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } }
-      - name: Configure
-        run: >-
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          -DNL_BUILD_HARNESS=OFF
-          -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
-          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
-      - name: Build
-        run: cmake --build build --parallel 4
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
       - name: Test
-        run: ctest --test-dir build --output-on-failure
-      - name: Verify no VC++ runtime DLL dependency
-        shell: pwsh
-        run: |
-          $deps = & dumpbin /dependents build\NewLeaf.exe | Out-String
-          Write-Host $deps
-          if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') {
-            throw 'NewLeaf.exe depends on the VC++ runtime DLLs; static CRT regressed'
-          }
+        run: cargo test --release
+      # Windows/macOS code paths are compile-checked on their own runners below
+      # (ring's build script needs the native C compiler, so cross-checking
+      # from Linux is not reliable).
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
+      - name: Check (pull requests)
+        if: github.event_name == 'pull_request'
+        run: cargo check --release --target ${{ matrix.target }}
+      - name: Build
+        if: github.event_name != 'pull_request'
+        run: cargo build --release --target ${{ matrix.target }}
       - name: Package
+        if: github.event_name != 'pull_request'
+        shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item build\NewLeaf.exe dist\NewLeaf-Windows-x86.exe
+          Copy-Item target\${{ matrix.target }}\release\NewLeaf.exe dist\NewLeaf-Windows-${{ matrix.arch }}.exe
+          Get-Item dist\NewLeaf-Windows-${{ matrix.arch }}.exe | Select-Object Name, Length
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
         with:
-          name: NewLeaf-Windows-x86
-          path: dist/NewLeaf-Windows-x86.exe
+          name: NewLeaf-Windows-${{ matrix.arch }}
+          path: dist/NewLeaf-Windows-${{ matrix.arch }}.exe
 
   macos:
     name: macOS (${{ matrix.arch }})
+    runs-on: macos-15
     strategy:
-      fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
-            cmake_arch: arm64
+            target: aarch64-apple-darwin
           - arch: x64
-            runner: macos-15-intel
-            cmake_arch: x86_64
-    runs-on: ${{ matrix.runner }}
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-      - name: Configure
-        run: >-
-          cmake -B build
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_arch }}
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-          -DNL_BUILD_HARNESS=OFF
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+      - name: Check (pull requests)
+        if: github.event_name == 'pull_request'
+        run: cargo check --release --target ${{ matrix.target }}
       - name: Build
-        run: cmake --build build --parallel 4
-      - name: Package
+        if: github.event_name != 'pull_request'
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package app bundle
+        if: github.event_name != 'pull_request' 
         run: |
-          mkdir -p dist
-          cp -R build/NewLeaf.app dist/NewLeaf.app
-          /usr/libexec/PlistBuddy -c "Set :CFBundleName NewLeaf" dist/NewLeaf.app/Contents/Info.plist || true
+          mkdir -p dist/NewLeaf.app/Contents/MacOS dist/NewLeaf.app/Contents/Resources
+          cp target/${{ matrix.target }}/release/NewLeaf dist/NewLeaf.app/Contents/MacOS/NewLeaf
+          cp assets/macos/newleaf.icns dist/NewLeaf.app/Contents/Resources/newleaf.icns
+          cat > dist/NewLeaf.app/Contents/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>NewLeaf</string>
+          <key>CFBundleDisplayName</key><string>NewLeaf</string>
+          <key>CFBundleIdentifier</key><string>com.makerxm800.newleaf</string>
+          <key>CFBundleVersion</key><string>2.0.0</string>
+          <key>CFBundleShortVersionString</key><string>2.0.0</string>
+          <key>CFBundleExecutable</key><string>NewLeaf</string>
+          <key>CFBundleIconFile</key><string>newleaf</string>
+          <key>LSMinimumSystemVersion</key><string>11.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
           ditto -c -k --keepParent dist/NewLeaf.app dist/NewLeaf-macOS-${{ matrix.arch }}.zip
+          ls -la dist
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
         with:
           name: NewLeaf-macOS-${{ matrix.arch }}
           path: dist/NewLeaf-macOS-${{ matrix.arch }}.zip
 
   linux:
     name: Linux (x64)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Install toolchain
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64
+      - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake build-essential libx11-dev libxext-dev \
-            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
-      - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DNL_BUILD_HARNESS=OFF -DSDL_WAYLAND=OFF
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
       - name: Build
-        run: cmake --build build --parallel 4
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
+        if: github.event_name != 'pull_request'
+        run: cargo build --release
       - name: Package
+        if: github.event_name != 'pull_request' 
         run: |
           mkdir -p dist/NewLeaf-Linux-x64
-          cp build/NewLeaf dist/NewLeaf-Linux-x64/NewLeaf
-          cp README.md dist/NewLeaf-Linux-x64/README.md
+          cp target/release/NewLeaf dist/NewLeaf-Linux-x64/NewLeaf
+          cp README.md LICENSE dist/NewLeaf-Linux-x64/
           tar -czf dist/NewLeaf-Linux-x64.tar.gz -C dist NewLeaf-Linux-x64
+          ls -la dist
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
         with:
           name: NewLeaf-Linux-x64
           path: dist/NewLeaf-Linux-x64.tar.gz
 
-  screenshots:
-    name: UI screenshots
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential libx11-dev libxext-dev \
-            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev
-      - name: Build and test
-        run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DSDL_WAYLAND=OFF
-          cmake --build build --parallel 4
-          ctest --test-dir build --output-on-failure
-      - name: Render
-        run: |
-          mkdir -p build/screenshots
-          ./build/newleaf_harness build/screenshots 0 2.0 1180 760
-          ./build/newleaf_harness build/screenshots 1 2.0 1180 760
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ui-screenshots
-          path: build/screenshots/*.png
-
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, windows-x86, macos, linux]
-    runs-on: ubuntu-latest
+    needs: [check, windows, macos, linux]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -194,23 +173,11 @@ jobs:
         with:
           name: NewLeaf ${{ github.ref_name }}
           fail_on_unmatched_files: true
+          generate_release_notes: false
+          body_path: RELEASE_NOTES.md
           files: |
             artifacts/NewLeaf-Windows-x64/NewLeaf-Windows-x64.exe
             artifacts/NewLeaf-Windows-x86/NewLeaf-Windows-x86.exe
             artifacts/NewLeaf-macOS-arm64/NewLeaf-macOS-arm64.zip
             artifacts/NewLeaf-macOS-x64/NewLeaf-macOS-x64.zip
             artifacts/NewLeaf-Linux-x64/NewLeaf-Linux-x64.tar.gz
-          # Never auto-generated notes (they add @mention sections).
-          generate_release_notes: false
-          body: |
-            NewLeaf — a clean, honest software updater for Windows, macOS and Linux.
-
-            It checks Chrome, Edge and Firefox against official vendor feeds and
-            opens the real download page. No fake installs; apps without an
-            official feed show Unknown.
-
-            Downloads: Windows x64 and x86 (32-bit) executables (no installer or
-            VC++ runtime needed), macOS universal zip, Linux x64 tarball.
-
-            Builds are unsigned: Windows SmartScreen may warn on first run
-            (More info, then Run anyway); on macOS right-click, then Open.
