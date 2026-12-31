@@ -1,0 +1,183 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check + test (lean, compiles native code)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+      - name: Test
+        run: cargo test --release
+      # Windows/macOS code paths are compile-checked on their own runners below
+      # (ring's build script needs the native C compiler, so cross-checking
+      # from Linux is not reliable).
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: windows-2025
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
+      - name: Check (pull requests)
+        if: github.event_name == 'pull_request'
+        run: cargo check --release --target ${{ matrix.target }}
+      - name: Build
+        if: github.event_name != 'pull_request'
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\${{ matrix.target }}\release\NewLeaf.exe dist\NewLeaf-Windows-${{ matrix.arch }}.exe
+          Get-Item dist\NewLeaf-Windows-${{ matrix.arch }}.exe | Select-Object Name, Length
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
+        with:
+          name: NewLeaf-Windows-${{ matrix.arch }}
+          path: dist/NewLeaf-Windows-${{ matrix.arch }}.exe
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+      - name: Check (pull requests)
+        if: github.event_name == 'pull_request'
+        run: cargo check --release --target ${{ matrix.target }}
+      - name: Build
+        if: github.event_name != 'pull_request'
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package app bundle
+        if: github.event_name != 'pull_request' 
+        run: |
+          mkdir -p dist/NewLeaf.app/Contents/MacOS dist/NewLeaf.app/Contents/Resources
+          cp target/${{ matrix.target }}/release/NewLeaf dist/NewLeaf.app/Contents/MacOS/NewLeaf
+          cp assets/macos/newleaf.icns dist/NewLeaf.app/Contents/Resources/newleaf.icns
+          cat > dist/NewLeaf.app/Contents/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>NewLeaf</string>
+          <key>CFBundleDisplayName</key><string>NewLeaf</string>
+          <key>CFBundleIdentifier</key><string>com.makerxm800.newleaf</string>
+          <key>CFBundleVersion</key><string>2.0.0</string>
+          <key>CFBundleShortVersionString</key><string>2.0.0</string>
+          <key>CFBundleExecutable</key><string>NewLeaf</string>
+          <key>CFBundleIconFile</key><string>newleaf</string>
+          <key>LSMinimumSystemVersion</key><string>11.0</string>
+          <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          ditto -c -k --keepParent dist/NewLeaf.app dist/NewLeaf-macOS-${{ matrix.arch }}.zip
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
+        with:
+          name: NewLeaf-macOS-${{ matrix.arch }}
+          path: dist/NewLeaf-macOS-${{ matrix.arch }}.zip
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+      - name: Build
+        if: github.event_name != 'pull_request'
+        run: cargo build --release
+      - name: Package
+        if: github.event_name != 'pull_request' 
+        run: |
+          mkdir -p dist/NewLeaf-Linux-x64
+          cp target/release/NewLeaf dist/NewLeaf-Linux-x64/NewLeaf
+          cp README.md LICENSE dist/NewLeaf-Linux-x64/
+          tar -czf dist/NewLeaf-Linux-x64.tar.gz -C dist NewLeaf-Linux-x64
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' 
+        with:
+          name: NewLeaf-Linux-x64
+          path: dist/NewLeaf-Linux-x64.tar.gz
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Publish
+        uses: softprops/action-gh-release@v3
+        with:
+          name: NewLeaf ${{ github.ref_name }}
+          fail_on_unmatched_files: true
+          generate_release_notes: false
+          body_path: RELEASE_NOTES.md
+          files: |
+            artifacts/NewLeaf-Windows-x64/NewLeaf-Windows-x64.exe
+            artifacts/NewLeaf-Windows-x86/NewLeaf-Windows-x86.exe
+            artifacts/NewLeaf-macOS-arm64/NewLeaf-macOS-arm64.zip
+            artifacts/NewLeaf-macOS-x64/NewLeaf-macOS-x64.zip
+            artifacts/NewLeaf-Linux-x64/NewLeaf-Linux-x64.tar.gz
